@@ -52,7 +52,9 @@
     const ctrl = new AbortController();
     const audit = path.startsWith('/api/artifacts/') || path.startsWith('/api/sessions/');
     const longTask = path === '/api/preview' || audit;
-    const timeout = setTimeout(() => ctrl.abort(), longTask ? 120000 : 20000);
+    // CLI 逐个会话执行，每个会话最长 45 秒。避免前端在服务仍处理时提示重试。
+    const aiTime = body?.consent_send_to_ai ? body.session_keys.length * 45000 : 0;
+    const timeout = setTimeout(() => ctrl.abort(), longTask ? Math.min(120000 + aiTime, 2 ** 31 - 1) : 20000);
     try {
       const r = await fetch(path, {
         method: body == null ? 'GET' : 'POST',
@@ -60,7 +62,8 @@
         body: payload, signal: ctrl.signal,
       });
       if (!r.ok) {
-        const { error, status } = await r.json().catch(() => ({}));
+        const { error, status, ai_consent_prompt } = await r.json().catch(() => ({}));
+        if (status === 'ai_consent_required') throw new Error(ai_consent_prompt || '请先授权向所选 AI 发送脱敏摘要');
         if (status === 'consent_required' || status === 'permission_required') throw new Error(error);
         if (r.status === 401 || r.status === 403) throw new Error('连接已失效，请刷新页面');
         const message = error || `请求失败（HTTP ${r.status}）`;
@@ -1088,8 +1091,19 @@
     });
   }
 
+  function sessionScore(row) {
+    const level = { low: '低·可清', medium: '中·核对', high: '高·保留' }[row.importance];
+    if (!level || !row.scoring_source) return '';
+    const ai = row.ai_review;
+    const source = row.scoring_source === 'ai'
+      ? `<bdi class="ai-source">[AI·${esc(ai.model || ai.provider)}]</bdi>`
+      : '<span class="muted tabular">[规则]</span>';
+    return `<b class="level-${esc(row.importance)}">[${level}]</b> ${source}`;
+  }
+
   function sessionDetail(row) {
     const d = row.digest;
+    const ai = row.ai_review;
     const files = entries => entries.map(i =>
       `<li><bdi>${esc(i.rel_path || i.name)}${i.is_dir ? '/' : ''}</bdi><span>${fmt(i.size_bytes)}</span></li>`
     ).join('') || '<li>无</li>';
@@ -1101,8 +1115,11 @@
     return `<div class="session-detail">
       <bdi class="tabular">${esc(row.key)}</bdi> · 聊天记录 ${fmt(row.transcript_bytes)}
       ${row.last_active ? ' · 最近活动 ' + ago(row.last_active) : ''}
+      ${sessionScore(row)}
       ${row.grant_hint ? `<div class="c-warn">${esc(row.permission_reason)} ${esc(row.grant_hint)}</div>` : ''}
       ${row.note ? `<div>${esc(row.note)}</div>` : ''}
+      ${ai?.summary ? `<div class="ai-summary"><b>AI 语义摘要</b> · <bdi>${esc(ai.summary)}</bdi></div>` : ''}
+      ${ai?.status === 'error' ? `<div class="muted">AI 评审未完成，已回退到规则初筛：${esc(ai.error)}</div>` : ''}
       ${excerpts}
       <div class="session-files">
         <div>最终成果 · 保留<ul>${files(row.deliverables)}</ul></div>
@@ -1111,12 +1128,100 @@
     </div>`;
   }
 
+  function attachSessionAI(dialog, sync, busy) {
+    const provider = $('#sessionAiProvider'), config = $('#sessionAiConfig');
+    const model = $('#sessionAiModel'), base = $('#sessionAiBaseUrl'), key = $('#sessionAiKey');
+    const consent = $('#sessionAiConsent'), status = $('#sessionAiStatus');
+    const custom = provider.querySelector('[value=api]');
+    let backends = [], recommended = null;
+    // 扫描后锁定展示的推荐引擎，不随可用性变化静默切换目标。
+    const target = () => provider.value === 'auto' && recommended ? recommended : provider.value;
+
+    function reset() {
+      consent.checked = false;
+      key.value = '';
+    }
+
+    function configure() {
+      reset();
+      const auto = provider.value === 'auto';
+      const id = target(), item = backends.find(b => b.id === id);
+      config.hidden = id === 'none';
+      base.parentElement.hidden = auto || item?.kind === 'cli';
+      key.parentElement.hidden = $('#sessionAiKeyHint').hidden = auto || !(id === 'api' || item?.env_key);
+      base.placeholder = item?.base_url || 'PRUNE_AI_BASE_URL';
+      model.placeholder = item?.default_model || (id === 'api' ? 'PRUNE_AI_MODEL' : '使用默认模型');
+      $('#sessionAiModels').replaceChildren(...(item?.models || []).map(m => new Option(m, m)));
+      const address = item?.command_path || item?.base_url;
+      $('#sessionAiTarget').textContent = auto && !item
+        ? '按可用性选择本机模型、外部 API 或 CLI。可先扫描以确认目标。'
+        : [auto && `本次使用 ${item.label}`, (auto || !base.value) && address,
+          item?.kind === 'cli' && '本机命令可能调用外部服务'].filter(Boolean).join(' · ');
+      sync();
+    }
+    provider.addEventListener('change', () => {
+      model.value = base.value = '';
+      configure();
+    });
+    $('#sessionScanAi').addEventListener('click', async () => {
+      busy(true);
+      reset();
+      status.textContent = '正在检查可用 AI…';
+      try {
+        const data = await api('/api/sessions/ai-backends');
+        backends = data.backends.filter(b => b.id !== 'ollama_cli');
+        const selected = provider.value;
+        if (selected === 'auto' && recommended !== data.recommended) model.value = '';
+        recommended = data.recommended;
+        const choices = backends.filter(b => b.id !== 'api').map(b => {
+          const type = b.kind === 'cli' ? 'CLI' : b.locality === 'local' ? '本地' : 'API';
+          return new Option(`[${type}] ${b.label} · ${b.available ? '可用' : '未就绪'}`, b.id);
+        });
+        provider.replaceChildren(provider.options[0], provider.options[1], ...choices, custom);
+        provider.value = selected;
+        const best = backends.find(b => b.id === recommended);
+        status.textContent = `可用 ${backends.filter(b => b.available).length} 个` + (best ? ` · 推荐 ${best.label}` : '');
+        configure();
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        busy(false);
+      }
+    });
+    base.addEventListener('input', configure);
+    consent.addEventListener('change', sync);
+    function revoke() {
+      consent.checked = false;
+      sync();
+    }
+    key.addEventListener('input', revoke);
+    model.addEventListener('input', revoke);
+    dialog.addEventListener('close', reset, { once: true });
+    $('#directoryTab').addEventListener('click', reset);
+    return {
+      reset,
+      revoke,
+      allowed: () => provider.value === 'none' || consent.checked,
+      options() {
+        if (provider.value === 'none' || !consent.checked) return {};
+        const options = { ai_provider: target(), consent_send_to_ai: true };
+        const item = backends.find(b => b.id === options.ai_provider);
+        const chosenModel = model.value.trim() || item?.default_model;
+        const chosenBase = base.value.trim() || item?.base_url;
+        if (chosenModel) options.ai_model = chosenModel;
+        if (chosenBase && item?.kind !== 'cli') options.ai_base_url = chosenBase;
+        if (!key.parentElement.hidden && key.value) options.ai_api_key = key.value;
+        return options;
+      },
+    };
+  }
+
   // 授权只对一次请求有效，不把摘要、选择或授权状态写入持久存储。
   function attachSessionAudit(dialog) {
     const tool = $('#sessionTool'), order = $('#sessionOrder'), refresh = $('#sessionRefresh');
     const review = $('#sessionReview'), clean = $('#sessionClean');
     const list = $('#sessionList'), status = $('#sessionStatus');
-    const levels = { low: '低·可清', medium: '中·核对', high: '高·保留' };
+    const ai = attachSessionAI(dialog, sync, busy);
     const denied = i => i.access === 'permission_required' || i.review_status === 'permission_required';
     const total = rows => fmt(rows.reduce((sum, i) => sum + i.intermediate_bytes, 0));
     const picked = new Set();
@@ -1129,8 +1234,15 @@
       const scope = targets();
       $('#sessionScope').textContent = `${chosen.length ? '仅勾选' : '当前筛选可访问'} ${scope.length} 个会话`;
       $('#sessionSelection').textContent = chosen.length ? `已选 ${chosen.length} 个 · 中间产物 ${total(chosen)}` : '未选择';
-      review.disabled = !scope.length;
+      review.disabled = !scope.length || !ai.allowed();
       clean.disabled = !chosen.some(i => i.intermediates.length);
+    }
+
+    function busy(value) {
+      auditBusy(dialog, value);
+      tool.disabled = order.disabled = refresh.disabled = review.disabled = clean.disabled = value;
+      list.disabled = $('#sessionEngine').disabled = value;
+      if (!value) sync();
     }
 
     function render() {
@@ -1144,13 +1256,12 @@
           i.is_own_session && '[OWN]',
           denied(i) ? '[无系统权限]' : (i.transcript_consent_required && !i.digest && '[需授权]'),
         ].filter(Boolean).join(' ');
-        const rating = !denied(i) && levels[i.importance];
         const node = el('div', 'session-row', `
           <input type="checkbox" aria-label="选择 ${esc(i.key)}">
           <details>
             <summary>
               <span><b>${esc(i.tool_name)}</b> <span class="audit-tag">${flags}</span>
-                ${rating ? `<b class="level-${esc(i.importance)}">[${rating}]</b>` : ''}
+                ${denied(i) ? '' : sessionScore(i)}
                 <bdi class="session-id">${esc([i.project, i.session_id].filter(Boolean).join(' / ') || i.permission_reason || i.key)}</bdi>
               </span>
               <span class="session-size"><b>中间 ${fmt(i.intermediate_bytes)}</b> / 总计 ${fmt(i.total_bytes)}</span>
@@ -1163,7 +1274,7 @@
         box.addEventListener('change', () => {
           if (box.checked) picked.add(i.key);
           else picked.delete(i.key);
-          sync();
+          ai.revoke();
         });
         const details = node.querySelector('details');
         details.addEventListener('toggle', () => {
@@ -1179,22 +1290,27 @@
     async function load(read = false) {
       // 始终发送界面上授权的准确键集，不因服务端新增会话而扩大读取范围。
       const keys = targets().map(i => i.key);
-      if (read && !keys.length) return;
-      auditBusy(dialog, true);
-      tool.disabled = order.disabled = refresh.disabled = review.disabled = clean.disabled = true;
-      list.disabled = true;
+      if (read && (!keys.length || !ai.allowed())) return;
+      busy(true);
       status.textContent = read ? '正在只读解析并脱敏…' : '正在读取文件元数据…';
       try {
         if (read) {
-          const data = await api('/api/sessions/review', { session_keys: keys, consent_read_transcripts: true, limit: 0 });
+          const options = ai.options();
+          ai.reset();
+          if (options.ai_provider) status.textContent = '正在脱敏并进行 AI 语义评审…';
+          const data = await api('/api/sessions/review', { session_keys: keys, consent_read_transcripts: true, limit: 0, ...options });
           const updates = new Map(data.sessions.map(i => [i.key, i]));
           rows = rows.map(i => {
             const next = updates.get(i.key);
             if (next && (denied(next) || next.fingerprint !== i.fingerprint)) picked.delete(i.key);
             return next || i;
           });
-          status.textContent = `已评估 ${updates.size} 个会话。展开查看脱敏摘要与文件明细，评分仅供核对。`;
+          const stats = data.summary.ai_review;
+          status.textContent = `已评估 ${updates.size} 个会话。`
+            + (stats ? `AI 成功 ${stats.succeeded} 个，回退 ${stats.failed} 个。` : '')
+            + '展开查看脱敏摘要与文件明细，评分仅供核对。';
         } else {
+          ai.reset();
           const data = await api('/api/sessions/list', { limit: 0 });
           rows = data.sessions;
           loaded = true;
@@ -1209,14 +1325,11 @@
       } catch (error) {
         status.textContent = error.message;
       } finally {
-        list.disabled = false;
-        tool.disabled = order.disabled = refresh.disabled = false;
-        auditBusy(dialog, false);
-        sync();
+        busy(false);
       }
     }
 
-    tool.addEventListener('change', () => { picked.clear(); render(); });
+    tool.addEventListener('change', () => { ai.revoke(); picked.clear(); render(); });
     order.addEventListener('change', render);
     refresh.addEventListener('click', () => load());
     review.addEventListener('click', () => load(true));
@@ -1248,6 +1361,7 @@
         } catch (error) {
           receipt = error.message + '。不会自动重试。';
         } finally {
+          ai.reset();
           picked.clear();
           rows = [];
           loaded = false;
@@ -1259,7 +1373,7 @@
       });
     });
     sync();
-    return () => { if (!loaded) load(); };
+    return () => { if (!loaded) load(); else sync(); };
   }
 
   function selectedItems() {

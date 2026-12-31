@@ -654,7 +654,7 @@ class TestSessionChannels(AgentHome):
         raw = self.cli("--mcp", stdin=frames)
         self.assertNotIn("hide123", raw)
         results = [json.loads(line) for line in raw.splitlines()]
-        self.assertEqual(len(results[0]["result"]["tools"]), 10)
+        self.assertEqual(len(results[0]["result"]["tools"]), 11)
         self.assertNotIn("对话样本", str(results[1:3]))
         self.assertEqual(results[2]["result"]["structuredContent"]["status"], "consent_required")
         self.assertIn("对话样本 [REDACTED]", str(results[3]))

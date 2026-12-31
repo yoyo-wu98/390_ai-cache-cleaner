@@ -119,6 +119,8 @@ class TestAgentCLI(AgentHome):
         self.assertFalse(manifest["priorities"]["4"]["cleanable"])
         self.assertIn("codex", {t["key"] for t in manifest["tools"]})
         self.assertIn("--mcp", manifest["mcp"]["args"])
+        self.assertIn("--ai-backends", manifest["commands"]["ai_backends"])
+        self.assertIn("detect_ai_reviewers", manifest["sessions"]["mcp"])
 
     def test_agent_sizes_limits_age_and_recommendations(self):
         before = self.snapshot()
@@ -223,6 +225,9 @@ class TestAgentCLI(AgentHome):
                      "--inspect missing", "--rule cx_logs:-1", "--clean --priority 1 --priority 5",
                      "--limit -1", "--min-size -10", "--exclude-rule bogus", "--tool missing",
                      "--report --mcp", "--clean --yes --limit 3", "--clean --save-plan --limit -1",
+                     "--sessions --ai-backends", "--sessions --ai-provider none", "--ai-model model",
+                     "--ai-backends --ai-base-url http://localhost", "--sessions --ai-consent-send",
+                     "--sessions --review --ai-provider invalid", "--sessions --review --ai-api-key rejected",
                      "--version", "--help", "--clean --rule cx_logs:1 --rule cx_logs:2"):
             with self.subTest(args=args):
                 self.cli("--format", "agent", *args.split(), code=2)
@@ -398,12 +403,19 @@ class TestMCP(AgentHome):
         self.assertCountEqual([t["name"] for t in tools], [
             "scan_ai_caches", "inspect_cache_rule", "plan_cache_clean", "apply_cache_clean",
             "check_running_ai_tools", "scan_stale_artifacts", "plan_artifact_clean",
-            "list_all_sessions", "review_session_transcripts", "plan_session_clean",
+            "list_all_sessions", "detect_ai_reviewers", "review_session_transcripts", "plan_session_clean",
         ])
         for t in tools:
             self.assertEqual(t["annotations"]["destructiveHint"], t["name"] == "apply_cache_clean")
             self.assertEqual(t["annotations"]["readOnlyHint"], t["name"] != "apply_cache_clean")
+            self.assertEqual(t["annotations"]["openWorldHint"], t["name"] == "review_session_transcripts")
             self.assertEqual(t["inputSchema"]["type"], "object")
+        schemas = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+        self.assertIs(schemas["detect_ai_reviewers"]["probe_local_http"]["default"], True)
+        review = schemas["review_session_transcripts"]
+        self.assertIs(review["consent_send_to_ai"]["default"], False)
+        self.assertIn("api", review["ai_provider"]["enum"])
+        self.assertNotIn("ai_api_key", review)
         self.assertEqual(scan["structuredContent"]["items"][0]["id"], "cx_logs")
         self.assertEqual(len(inspect["structuredContent"]["preview"]["samples"]), 1)
         self.assertEqual(running["structuredContent"]["running_tools"][0]["tool"], "codex")
@@ -426,8 +438,12 @@ class TestMCP(AgentHome):
             call(4, "plan_cache_clean", rules=[{"id": "cc_cache", "age": True}]),
             call(5, "apply_cache_clean", plan_id="a", confirm_token="b", allow_running="true"),
             call(6, "check_running_ai_tools", tools=["missing"]), call(7, "other"),
-            call(8, "plan_cache_clean", path=self.home), call(9, "apply_cache_clean", plan_id="a"))
-        self.assertEqual([r["error"]["code"] for r in responses], [-32601] + [-32602] * 9)
+            call(8, "plan_cache_clean", path=self.home), call(9, "apply_cache_clean", plan_id="a"),
+            call(10, "detect_ai_reviewers", probe_local_http=1),
+            call(11, "review_session_transcripts", consent_send_to_ai="true"),
+            call(12, "review_session_transcripts", ai_api_key="not-allowed"),
+            call(13, "review_session_transcripts", ai_provider="invalid"))
+        self.assertEqual([r["error"]["code"] for r in responses], [-32601] + [-32602] * 13)
         raw = self.cli("--mcp", stdin=b'{\n{"id":1,"id":2}\n[]\n')
         self.assertEqual([json.loads(line)["error"]["code"] for line in raw.splitlines()],
                          [-32700, -32700, -32600])

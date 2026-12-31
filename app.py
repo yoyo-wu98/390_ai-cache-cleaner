@@ -137,14 +137,20 @@ def audit_sessions(args):
                    current_session=args.current_session, limit=args.limit)
     if args.review:
         result = sessions.review_sessions(session_keys=args.session_key,
-                                          consent_read_transcripts=args.read_transcripts, **filters)
+                                          consent_read_transcripts=args.read_transcripts,
+                                          ai_provider=args.ai_provider, ai_model=args.ai_model,
+                                          ai_base_url=args.ai_base_url,
+                                          consent_send_to_ai=args.ai_consent_send, **filters)
     else:
         result = sessions.list_sessions(**filters)
     _output(result, args.format)
-    return 3 if result.get("status") == "consent_required" else 0
+    return 3 if result.get("status") in ("consent_required", "ai_consent_required") else 0
 
 
 def _session_options(ap, a):
+    ai_options = a.ai_consent_send or any(v is not None for v in (a.ai_provider, a.ai_model, a.ai_base_url))
+    if ai_options and not (a.sessions and a.review):
+        ap.error("AI 评审选项仅用于 --sessions --review")
     if not a.sessions:
         if a.review or a.read_transcripts or a.session_key or a.scope or a.current_session is not None:
             ap.error("会话选项需配合 --sessions 使用")
@@ -167,7 +173,7 @@ def _session_options(ap, a):
 
 
 def _parse(ap):
-    from aicleaner import agent, artifacts
+    from aicleaner import agent, ai_review, artifacts
 
     ap.add_argument("--browser", action="store_true", help="用浏览器打开界面")
     ap.add_argument("--serve", action="store_true", help="只启动本地服务，不打开窗口")
@@ -180,6 +186,7 @@ def _parse(ap):
     action.add_argument("--inspect", metavar="RULE_ID", help="检视单条规则及精确预览")
     action.add_argument("--artifacts", metavar="DIR", help="只读审计指定目录的旧版、备份与中间产物")
     action.add_argument("--sessions", action="store_true", help="列出跨工具会话与产物，不读聊天正文")
+    action.add_argument("--ai-backends", action="store_true", help="只读检测本地服务、API 环境变量和 AI CLI")
     action.add_argument("--apply", metavar="PLAN_ID", help="执行已确认计划")
     action.add_argument("--mcp", action="store_true", help="启动 MCP stdio 服务")
     ap.add_argument("--json", action="store_true", help="输出 JSON，单独使用时输出扫描报告")
@@ -193,6 +200,10 @@ def _parse(ap):
     ap.add_argument("--select", action="append", metavar="REL_PATH", help="按扫描返回的相对路径精选产物，可重复")
     ap.add_argument("--review", action="store_true", help="评估会话重要性，跨会话读取须先获授权")
     ap.add_argument("--read-transcripts", action="store_true", help="明确授权本次 Review 只读解析聊天记录并脱敏")
+    ap.add_argument("--ai-provider", choices=ai_review.AI_PROVIDERS, help="评审引擎，默认 none（离线规则）")
+    ap.add_argument("--ai-model", metavar="MODEL", help="指定 AI 评审模型")
+    ap.add_argument("--ai-base-url", metavar="URL", help="OpenAI 兼容 API 地址；密钥仅从环境变量读取")
+    ap.add_argument("--ai-consent-send", action="store_true", help="明确授权将本次脱敏摘要发送给所选 AI")
     ap.add_argument("--session-key", action="append", metavar="KEY", help="指定 Review 或计划的会话键，可重复")
     ap.add_argument("--current-session", metavar="ID", help="本会话真实 ID，默认取 AICLEAN_CURRENT_SESSION")
     ap.add_argument("--scope", choices=("intermediates", "all"), help="会话计划默认仅中间产物，all 还包含聊天记录")
@@ -237,7 +248,8 @@ def _parse(ap):
     if a.json and a.format not in ("agent", "agent-md"):
         a.format = "json"
     a.format = a.format or "text"
-    special = a.mcp or a.describe or a.apply is not None or a.inspect is not None or audit or a.sessions
+    special = (a.mcp or a.describe or a.apply is not None or a.inspect is not None
+               or audit or a.sessions or a.ai_backends)
     a.report = a.report or bool(explicit and not special and not a.clean)
     if (a.browser or a.serve or a.port is not None) and (special or a.report or a.clean):
         ap.error("界面或端口选项不能与扫描、清理或协议命令一起使用")
@@ -275,6 +287,9 @@ def main():
     ap = _Parser(description=APP_TITLE, allow_abbrev=False)
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     options = {value.partition("=")[0] for value in sys.argv[1:]}
+    if "--ai-api-key" in options:
+        # argparse 对未知参数会原样回显其值。
+        ap.error("禁止传入 API 密钥参数，请使用环境变量")
     if options & {"--help", "-h", "--version"} and options & {"--mcp", "--describe", "--json", "--format"}:
         ap.error("帮助或版本信息不能与结构化输出一起使用")
     try:
@@ -292,6 +307,9 @@ def main():
             return audit_artifacts(args)
         if args.sessions:
             return audit_sessions(args)
+        if args.ai_backends:
+            from aicleaner import ai_review
+            return _output(ai_review.detect_backends(), args.format)
         if args.apply is not None:
             result = agent.apply_plan(args.apply, args.confirm, allow_running=args.allow_running)
             _output(result, args.format)

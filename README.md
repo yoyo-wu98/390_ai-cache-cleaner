@@ -85,6 +85,8 @@ python app.py --report
 
 展开会话即可对照首条需求、最近回复、脱敏次数和文件明细。**阅读授权不等于清理授权。** Web 端需二次确认，且仅回收所选会话的中间产物。
 
+**评审引擎。** 默认「规则初筛」完全离线。点「扫描可用 AI」可查看本地模型、已配置的 API 和已安装的 CLI；扫描不发送会话。选择 AI 后，须另外勾选同意发送脱敏摘要。Web 输入的密钥仅用于本次请求，不保存。AI 失败时保留规则评分。
+
 ## Agent 与 MCP
 
 加载 [skills/ai-cache-cleaner/SKILL.md](skills/ai-cache-cleaner/SKILL.md)，或在 MCP 客户端添加以下配置。工作目录不在仓库根目录时，把 `app.py` 换成绝对路径；Windows 可将 `python3` 换成 `python`。
@@ -110,6 +112,17 @@ python3 app.py --artifacts ./ai-outputs --age 7 --format agent-md
 ```sh
 python3 app.py --sessions --review --read-transcripts --session-key KEY --format agent-md
 ```
+
+可选 AI 语义评审：先查可用引擎，再对已获读取授权的会话核对发送目标。以下以已安装模型的 Ollama 为例。第二条命令未授权发送，返回 `ai_consent_required`（退出码 3）；展示 `ai_target`、会话清单和 `ai_consent_prompt`，仅在另获明确同意后对同一目标和范围追加 `--ai-consent-send`。
+
+```sh
+python3 app.py --ai-backends --format agent-md
+python3 app.py --sessions --review --session-key KEY --read-transcripts --ai-provider ollama --format agent
+```
+
+- `--ai-provider none` 为默认值；`auto` 优先选有模型的 Ollama / LM Studio，再选已配置的 API、已安装的 AI CLI。指定本地服务用 `ollama`、`lmstudio`；指定 CLI 用 `claude`、`codex`、`gemini`、`kimi`、`dsh`。本机 CLI 也可能联网；脱敏摘要仍可能含业务信息。
+- 内置 API：`deepseek`、`openai`、`moonshot`、`gemini_api` 对应 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY`、`MOONSHOT_API_KEY`、`GEMINI_API_KEY`。自定义 OpenAI 兼容接口用 `--ai-provider api`，通过 `PRUNE_AI_BASE_URL`、`PRUNE_AI_MODEL`、`PRUNE_AI_API_KEY` 配置。可用 `--ai-base-url`、`--ai-model` 指定地址和模型。CLI 和 MCP 不接受密钥参数。
+- 环境密钥只用于默认或已配置的同源接口（协议、主机、端口相同）。**自定义接口请配套设置 `PRUNE_AI_BASE_URL`**；若未设置，`PRUNE_AI_API_KEY` 将用于显式指定的自定义地址，务必先核对目标。
 
 ## 安全设计
 
@@ -213,7 +226,7 @@ python3 app.py --sessions --session-key KEY --save-plan --format agent
 </details>
 
 <details>
-<summary><strong>跨平台适配、MCP 10 工具清单与测试打包</strong></summary>
+<summary><strong>跨平台适配、MCP 11 工具清单与测试打包</strong></summary>
 
 | 平台 | 识别位置 | 默认去向 | 进程 / 打开位置 |
 | --- | --- | --- | --- |
@@ -227,12 +240,12 @@ python3 app.py --sessions --session-key KEY --save-plan --format agent
 | --- | --- |
 | 缓存 | `scan_ai_caches` · `inspect_cache_rule` · `plan_cache_clean` |
 | 目录 | `scan_stale_artifacts` · `plan_artifact_clean` |
-| 会话 | `list_all_sessions` · `review_session_transcripts` · `plan_session_clean` |
+| 会话 | `list_all_sessions` · `detect_ai_reviewers` · `review_session_transcripts` · `plan_session_clean` |
 | 复查与执行 | `check_running_ai_tools` · `apply_cache_clean` |
 
-目录计划用 `rel_paths`，会话计划用 `session_keys`。跨会话读取先请求授权，再传 `consent_read_transcripts: true`。三类计划均须展示范围、体积和风险，获得明确确认后才能执行。
+目录计划用 `rel_paths`，会话计划用 `session_keys`。跨会话读取先请求授权，再传 `consent_read_transcripts: true`。可选 `ai_provider`、`ai_model`、`ai_base_url`，仅在另获发送授权后传 `consent_send_to_ai: true`。三类计划均须展示范围、体积和风险，获得明确确认后才能执行。
 
-**本地 HTTP** · 只监听 `127.0.0.1`。目录审计 `/api/artifacts/{scan,clean}` 与会话审计 `/api/sessions/{list,review,clean}` 均使用 POST，校验 Host、X-Token 并共享忙锁。Web Review 缺少显式布尔授权返回 403。导出文件为 `prune-report.md`、`prune-report.json`；复制 ASCII 报告保留当前筛选与勾选，不包含本机路径。
+**本地 HTTP** · 只监听 `127.0.0.1`。目录审计 `/api/artifacts/{scan,clean}` 与会话审计 `/api/sessions/{list,review,clean}` 均使用 POST，校验 Host、X-Token 并共享忙锁。`GET /api/sessions/ai-backends` 同样校验 Host、X-Token。Web Review 缺少读取或所需的 AI 发送授权返回 403。导出文件为 `prune-report.md`、`prune-report.json`；复制 ASCII 报告保留当前筛选与勾选，不包含本机路径。
 
 **开发验证** · Python 测试使用临时目录与回环 HTTP，不需要真实用户数据。
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 
-from . import artifacts, engine, fsutil, paths
+from . import ai_review, artifacts, engine, fsutil, paths
 from .fsutil import format_size as fmt
 from .rules import RULE_MAP, TOOL_MAP, TOOL_PROTECTED_NAMES
 from .scanner import disk_info
@@ -552,9 +552,16 @@ def _envelope(items, omitted, *, review=False, pending=None):
         if r["access"] != "ok":
             state = "无系统权限：" + _display(r["permission_reason"] + "；" + r["grant_hint"])
         elif "importance" in r:
-            state = r["importance_label"] + " " + "；".join(r["reasons"])
+            r["importance_label"] = _IMPORTANCE[r["importance"]]
+            ai = r.get("ai_review", {})
+            tag = f"[AI·{_display(ai['model'] or ai['provider'])}]" if r["scoring_source"] == "ai" else "[规则初筛]"
+            state = tag + " " + r["importance_label"] + " " + _display("；".join(r["reasons"]))
             digest = r["digest"]
             details.append(f"\n- {key} · {digest['turns']} 轮 · 脱敏 {digest['redacted_count']} 处 " + r["note"])
+            if ai.get("summary"):
+                details.append("  - AI 摘要：" + _display(ai["summary"]))
+            elif ai.get("status") == "error":
+                details.append("  - " + _display(ai["error"]) + "，已回退规则初筛。")
             for name, field in (("首条需求", "first_request"), ("最近需求", "last_request"), ("最近回复", "last_reply")):
                 if digest[field]:
                     details.append(f"  - {name}：{_display(digest[field])}")
@@ -602,10 +609,11 @@ def _score(row):
         reasons.append("请先核对会话用途和留存需要")
     if rec == "clean_intermediates":
         reasons.append(f"中间产物占 {ratio}%，可仅清理中间产物，保留聊天记录和最终成果")
-    row.update(importance=importance, importance_label=_IMPORTANCE[importance], recommendation=rec, reasons=reasons)
+    row.update(importance=importance, recommendation=rec, reasons=reasons, scoring_source="heuristic",
+               heuristic_importance=importance, heuristic_recommendation=rec)
 
 
-def _review(item, max_chars):
+def _review(item, max_chars, sensitive_values=()):
     row = item.row
     digest = dict(first_request="", last_request="", last_reply="", turns=0, tool_calls=0,
                   redacted_count=0, truncated=False)
@@ -620,39 +628,65 @@ def _review(item, max_chars):
             with os.fdopen(os.open(entry.path, flags), "rb") as stream:
                 if artifacts._stamp(os.fstat(stream.fileno())) != entry.stamp:
                     raise ValueError("记录已变化")
-                digest, note = read_digest(stream, os.path.basename(rel), max_chars)
+                digest, note = read_digest(stream, os.path.basename(rel), max_chars, sensitive_values=sensitive_values)
         except PermissionError:
             item.denied(entry.path)
         except (OSError, ValueError, RecursionError):
             note = "记录已变化或无法解析，仅按元数据评估，请刷新后重试"
     if row["access"] != "ok":
-        row.update(review_status="permission_required", recommendation="grant_permission",
+        row.update(review_status="permission_required", recommendation="grant_permission", scoring_source="heuristic",
+                   heuristic_importance=None, heuristic_recommendation="grant_permission",
                    reasons=[row["grant_hint"]])
         return
-    digest.update(deliverables=[redact_text(i["name"]) for i in row["deliverables"]],
-                  intermediate_names=[redact_text(i["rel_path"]) for i in row["intermediates"]])
+    digest.update(deliverables=[redact_text(i["name"], sensitive_values) for i in row["deliverables"]],
+                  intermediate_names=[redact_text(i["rel_path"], sensitive_values) for i in row["intermediates"]])
     row.update(digest=digest, note=note, review_status="metadata_only" if note and not digest["turns"] else "ok")
     _score(row)
 
 
 def review_sessions(*, session_keys=None, tools=None, min_age_days=0, limit=15, consent_read_transcripts=False,
-                    current_session=None, max_excerpt_chars=240, min_size=0):
-    from .agent import _natural
+                    current_session=None, max_excerpt_chars=240, min_size=0, ai_provider=None, ai_model=None,
+                    ai_base_url=None, ai_api_key=None, consent_send_to_ai=False):
+    from .agent import _display, _natural
 
     if type(consent_read_transcripts) is not bool:
         raise ValueError("consent_read_transcripts 必须是布尔值")
+    if type(consent_send_to_ai) is not bool:
+        raise ValueError("consent_send_to_ai 必须是布尔值")
+    if ai_provider is not None and ai_provider not in ai_review.AI_PROVIDERS:
+        raise ValueError("ai_provider 无效")
     _natural(max_excerpt_chars, "max_excerpt_chars")
     items, omitted = _select(tools, current_session, min_age_days, min_size, limit, session_keys)
     pending = []
     if not consent_read_transcripts:
         pending = [s.row for s in items if not s.row["is_own_session"] and s.row["access"] == "ok"]
+    target = None
+    if not pending and ai_provider not in (None, "none"):
+        target = ai_review.resolve_target(ai_provider, ai_model, ai_base_url, ai_api_key)
+    sensitive_values = ai_review.sensitive_values(target.api_key) if target else ()
     # 整批闸门：混合请求在确认前连当前会话也不打开。
     for item in items:
         if pending and item.row["access"] == "ok":
             item.row["review_status"] = "deferred" if item.row["is_own_session"] else "consent_required"
         else:
-            _review(item, max_excerpt_chars)
-    return _envelope(items, omitted, review=True, pending=pending)
+            _review(item, max_excerpt_chars, sensitive_values)
+    rows = [item.row for item in items if item.row["access"] == "ok"]
+    stats = ai_review.evaluate_sessions(rows, target) if target and consent_send_to_ai else None
+    result = _envelope(items, omitted, review=True, pending=pending)
+    if stats:
+        result["summary"]["ai_review"] = stats
+    elif target:
+        info = target.descriptor()
+        locality = "本地离线" if target.locality == "local" else "外部接口"
+        prompt = (f"是否授权将以下 {len(rows)} 个会话的已脱敏摘要发送给 {target.label} "
+                  f"{target.model}（{locality}：{info['base_url_or_cmd']}）进行语义重要性评估？"
+                  "绝不发送原始未脱敏聊天记录、密钥或本机绝对路径。")
+        result.update(status="ai_consent_required", ai_target=info, ai_consent_prompt=prompt)
+        hint = "明确同意后才可添加 --ai-consent-send。"
+        if ai_provider == "auto":
+            hint += f"重试请用 --ai-provider {target.provider} 并指定上述模型，以固定授权目标。"
+        result["presentation"]["markdown"] = _display(prompt) + "\n" + hint + "\n\n" + result["presentation"]["markdown"]
+    return result
 
 
 def permission_response(exc):

@@ -158,6 +158,28 @@
       <button class="btn" id="sessionRefresh">刷新列表</button>
       <span class="muted tabular" id="sessionCount"></span>
     </div>
+    <fieldset id="sessionEngine" aria-label="评审引擎">
+      <div class="audit-line">
+        <label>评审引擎<select id="sessionAiProvider" class="input">
+          <option value="none">规则初筛（离线）</option>
+          <option value="auto">自动选择本机可用 AI</option>
+          <option value="api">自定义 OpenAI 兼容 API</option>
+        </select></label>
+        <button class="btn" id="sessionScanAi">扫描可用 AI</button>
+        <span class="muted" id="sessionAiStatus" role="status">仅检查本机服务、环境变量和命令，不读取聊天记录。</span>
+      </div>
+      <div id="sessionAiConfig" hidden>
+        <div class="audit-line ai-fields">
+          <label>Model<input class="input" id="sessionAiModel" list="sessionAiModels" autocomplete="off" spellcheck="false"></label>
+          <datalist id="sessionAiModels"></datalist>
+          <label>Base URL<input class="input" id="sessionAiBaseUrl" type="url" autocomplete="off" spellcheck="false"></label>
+          <label>API Key<input class="input" id="sessionAiKey" type="password" autocomplete="off" aria-describedby="sessionAiKeyHint"></label>
+        </div>
+        <div class="muted" id="sessionAiKeyHint">API Key 仅内存用于本次请求，不保存；留空读取环境变量。更换接口地址后请重新核对密钥。</div>
+        <div class="muted" id="sessionAiTarget"></div>
+        <label class="ai-consent"><input type="checkbox" id="sessionAiConsent" autocomplete="off">同意将已脱敏的会话摘要发送给所选 AI（不含密钥与本机路径）</label>
+      </div>
+    </fieldset>
     <div class="audit-line session-consent">
       <div><strong id="sessionScope"></strong> · 本次只读抽样解析本地聊天记录（含其他会话），自动脱敏常见密钥和密码。授权不等于同意清理。</div>
       <button class="btn" id="sessionReview" disabled>授权并 Review 聊天记录</button>

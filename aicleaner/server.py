@@ -10,7 +10,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
-from . import APP_NAME, REPORT_TITLE, agent, artifacts, engine, fsutil, paths, sessions
+from . import APP_NAME, REPORT_TITLE, agent, ai_review, artifacts, engine, fsutil, paths, sessions
 from .cleaner import Cleaner
 from .rules import RULE_MAP
 from .scanner import Scanner
@@ -73,7 +73,8 @@ def _artifact_request(data, clean):
 _SESSION_FIELDS = {
     "/api/sessions/list": {"tools", "min_age_days", "limit", "min_size"},
     "/api/sessions/review": {"tools", "min_age_days", "limit", "session_keys",
-                             "consent_read_transcripts", "max_excerpt_chars"},
+                             "consent_read_transcripts", "max_excerpt_chars", "ai_provider", "ai_model",
+                             "ai_base_url", "ai_api_key", "consent_send_to_ai"},
     "/api/sessions/clean": {"session_keys", "scope", "mode", "fingerprints"},
 }
 
@@ -264,6 +265,8 @@ def make_handler(app, port_ref):
                     return self._send(200, f.read(), ctype)
             if not self._auth_ok():
                 return self._send(401, {"error": "unauthorized"})
+            if route == "/api/sessions/ai-backends":
+                return self._send(200, ai_review.detect_backends())
             if route == "/api/status":
                 return self._send(200, {"scan": app.scanner.status(), "clean": app.cleaner.status(),
                                         "busy": app.busy.locked()})
@@ -299,9 +302,14 @@ def make_handler(app, port_ref):
                 return self._send(200, {"ok": app.start_scan()})
             if route == "/api/processes":
                 return self._send(200, {"tools": app.scanner.refresh_processes()})
-            if route == "/api/sessions/review" and data.get("consent_read_transcripts") is not True:
-                prompt = "是否授权只读解析所选会话的本地聊天记录，并自动脱敏密钥？"
-                return self._send(403, {"status": "consent_required", "error": prompt, "consent_prompt": prompt})
+            if route == "/api/sessions/review":
+                if data.get("consent_read_transcripts") is not True:
+                    prompt = "是否授权只读解析所选会话的本地聊天记录，并自动脱敏密钥？"
+                    return self._send(403, {"status": "consent_required", "error": prompt, "consent_prompt": prompt})
+                if data.get("ai_provider") not in (None, "none") and data.get("consent_send_to_ai") is not True:
+                    prompt = "是否授权将所选会话的已脱敏摘要发送给所选 AI 进行语义评审？此操作可能使用外部接口。"
+                    return self._send(403, {"status": "ai_consent_required", "error": prompt,
+                                            "ai_consent_prompt": prompt})
             if route in ("/api/artifacts/scan", "/api/artifacts/clean") or route in _SESSION_FIELDS:
                 if not app.busy.acquire(blocking=False):
                     return self._send(409, {"error": "正在扫描或清理"})

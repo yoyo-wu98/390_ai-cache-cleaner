@@ -39,15 +39,18 @@ def schema_manifest():
                           "[--select REL_PATH] [--min-size 1KB] [--limit 30 | --save-plan --mode recycle] --format agent"),
             "sessions": ("python3 app.py --sessions [--tool KEY] [--age DAYS] [--min-size 1KB] "
                          "[--limit 30] [--current-session ID] --format agent"),
+            "ai_backends": "python3 app.py --ai-backends --format agent",
             "session_review": ("python3 app.py --sessions --review [--session-key KEY ...] "
-                               "[--read-transcripts] [--limit 15] --format agent"),
+                               "[--read-transcripts] [--ai-provider ID] [--ai-consent-send] "
+                               "[--limit 15] --format agent"),
             "session_plan": ("python3 app.py --sessions --session-key KEY [--session-key KEY ...] "
                              "--save-plan [--scope intermediates|all] [--mode recycle|delete] --format agent"),
             "apply": "python3 app.py --apply PLAN_ID --confirm TOKEN --format agent",
         },
         "sessions": {"tools": list(sessions.SESSION_TOOLS), "default_scope": "intermediates",
-                     "mcp": ["list_all_sessions", "review_session_transcripts", "plan_session_clean"],
-                     "consent": "列出会话不读正文。仅在用户明确同意后开启 --read-transcripts；清理须另行确认。"},
+                     "mcp": ["list_all_sessions", "detect_ai_reviewers",
+                             "review_session_transcripts", "plan_session_clean"],
+                     "consent": "列出不读正文。跨会话读取、向 AI 发送脱敏摘要、清理须分别明确授权。"},
         "tools": [{"key": k, "name": n} for k, n in TOOL_NAMES.items()],
         "priorities": {str(k): dict(v, cleanable=k <= 3) for k, v in PRIORITIES.items()},
         "mcp": {"command": "python3", "args": ["app.py", "--mcp"]},
@@ -440,6 +443,8 @@ def receipt(result):
 
 def format_agent_markdown(envelope):
     e = envelope
+    if e["action"] == "ai_backends":
+        return e["presentation"]["markdown"]
     if e["action"] in ("sessions", "session_review"):
         lines = [e["presentation"]["markdown"]]
         for action in e["recommended_actions"]:

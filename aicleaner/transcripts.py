@@ -18,18 +18,23 @@ _CREDENTIAL = re.compile(
 )
 
 
-def _redact(text):
+def _redact(text, sensitive_values=()):
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]", "", text)
     # 先移除整个密钥块，避免字段匹配先吞掉 BEGIN 标记。抽样遇到孤立 END 也不输出残片。
     text, blocks = _PEM.subn(_MASK, text)
     if re.search(_PEM_END, text, re.I):
         return _MASK, blocks + 1
     text, fields = _CREDENTIAL.subn(_MASK, text)
+    # 自定义接口密钥不一定有可识别的前缀；在摘录截断之前匹配完整值。
+    for value in sensitive_values:
+        if value and value in text:
+            fields += text.count(value)
+            text = text.replace(value, _MASK)
     return text, blocks + fields
 
 
-def redact_text(text):
-    return _redact(text)[0]
+def redact_text(text, sensitive_values=()):
+    return _redact(text, sensitive_values)[0]
 
 
 def _zstd_head(stream):
@@ -208,14 +213,14 @@ def _message(row):
     return role, body.strip() if isinstance(body, str) else "", calls
 
 
-def read_digest(stream, filename, max_excerpt_chars):
+def read_digest(stream, filename, max_excerpt_chars, *, sensitive_values=()):
     filename = filename.lower()
     chunks, sampled, note = _samples(stream, filename)
     digest = dict(turns=0, first_request="", last_request="", last_reply="", redacted_count=0,
                   truncated=sampled, tool_calls=0)
 
     def excerpt(text):
-        safe, count = _redact(text)
+        safe, count = _redact(text, sensitive_values)
         digest["redacted_count"] += count
         digest["truncated"] |= len(safe) > max_excerpt_chars
         return safe[:max_excerpt_chars]

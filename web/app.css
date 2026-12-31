@@ -507,6 +507,16 @@
 .audit [role=tablist], #sessionCount { margin-left: auto; }
 .audit [role=tab].active, #sessionReview { color: var(--primary); }
 .audit select { max-width: min(250px, 56vw); }
+.audit #sessionEngine { margin: 12px 0; border-top: var(--rule); padding-top: 12px; }
+#sessionAiStatus, #sessionAiConfig { font-size: 12px; }
+#sessionAiConfig { display: grid; gap: 6px; margin-top: 10px; }
+#sessionAiTarget:empty { display: none; }
+.ai-fields label { font-family: var(--mono); flex: 1 1 230px; min-width: 0; }
+.ai-fields input { flex: 1; }
+.audit .ai-consent { white-space: normal; }
+.ai-source { color: var(--primary); font: 600 12px var(--mono); }
+.ai-summary { padding: 8px 10px; margin-top: 8px; border-left: 2px solid var(--primary); background: var(--primary-soft); }
+.ai-summary b { color: var(--primary); }
 .session-consent { background: var(--primary-soft); padding: 10px 12px; }
 .session-consent div { flex: 1 1 340px; color: var(--text-2); }
 .session-consent strong, .session-size b { color: var(--text); font-weight: 500; }
