@@ -7,7 +7,7 @@ import time
 from itertools import chain
 
 from . import fsutil, paths
-from .rules import AGE_STEPS, CODEX_PROTECTED_GLOBS, PROTECTED_NAMES, RULE_MAP
+from .rules import AGE_STEPS, CODEX_PROTECTED_GLOBS, PROTECTED_NAMES, RULE_MAP, TOOL_PROTECTED_NAMES
 
 # 名称-版本号：2.1.304、app-1.2.3、github.copilot-1.388.0、chromium-1140、win64-131.0.6778.204
 _VERSION_RE = re.compile(r"^(?P<name>.*?)[-_@]?v?(?P<ver>\d+(?:\.\d+)+|\d{3,})(?P<suffix>[-_.+][A-Za-z0-9_.\-+]*)?$")
@@ -45,10 +45,12 @@ def is_brain_transcript(path):
 
 
 def is_protected(rule, path):
+    name = os.path.basename(path).lower()
+    if name in TOOL_PROTECTED_NAMES.get(rule.tool, ()) or (rule.category == "session" and name in rule.exclude):
+        return True
     if rule.category == "artifact":
         return is_artifact_protected(path) or (rule.tool == "antigravity" and is_brain_transcript(path))
-    return (os.path.basename(path).lower() in PROTECTED_NAMES
-            or (rule.tool == "codex" and is_codex_protected(path)))
+    return name in PROTECTED_NAMES or (rule.tool == "codex" and is_codex_protected(path))
 
 
 class Unit:
@@ -98,7 +100,9 @@ def units(rule, roots=None):
     for root in roots:
         is_dir = not fsutil.is_link(root) and os.path.isdir(root)
         protected = is_protected(rule, root)
-        if rule.category == "artifact" and not is_dir:
+        # DSH 的通配符也会直接命中平铺的普通附件；固定产物目录不能被文件或链接替代。
+        if (rule.category == "artifact" and not is_dir
+                and not (rule.id == "dsh_attachments" and not fsutil.is_link(root) and os.path.isfile(root))):
             protected = True
         if rule.mode == "whole" or not is_dir or protected:
             covered.append(root)
@@ -107,6 +111,8 @@ def units(rule, roots=None):
             covered.append(root)
             for e in fsutil.list_dir(root):
                 ok = not is_protected(rule, e.path) and e.name.lower() not in excluded
+                if rule.tool == "workbuddy" and not ok:
+                    continue
                 if ok and rule.pattern:
                     ok = _match(e.name, rule.pattern)
                 out.append(Unit(e.path, "entry" if ok else "keep"))
@@ -155,19 +161,21 @@ def _walk_files(rule, unit, accept):
 
 def _walk_tree(rule, unit, observe=None):
     """整项删除不能排除内部文件；发现受保护内容则保留整项。"""
-    if rule.tool != "codex" and rule.category != "artifact":
+    if rule.tool not in ("codex", "trae", "dsh", "kimi", "workbuddy", "doubao_work") and rule.category != "artifact":
         return (*fsutil.walk(unit.path, observe), False)
     protected = False
-    def check(p):
+
+    def exclude(name):
         nonlocal protected
-        protected = protected or (is_protected(rule, p) if rule.category == "artifact" else is_codex_protected(p))
+        if is_protected(rule, name):
+            protected = True
+            return True
+        return False
 
-    def on_file(p, size, mtime, depth):
-        check(p)
-        if observe:
-            observe(p, size, mtime, depth)
-
-    return (*fsutil.walk(unit.path, on_file, on_dir=check), protected)
+    try:
+        return (*fsutil.walk(unit.path, observe, strict=True, exclude=exclude), protected)
+    except OSError:
+        return 0, 0, 0, True
 
 
 def _bucket_add(buckets, age, size):

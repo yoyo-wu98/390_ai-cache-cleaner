@@ -56,7 +56,7 @@ def _zstd_head(stream):
 
 
 def _samples(stream, filename):
-    if filename.endswith(".zst"):
+    if filename.endswith((".zst", ".zstd")):
         return _zstd_head(stream)
     size = stream.seek(0, io.SEEK_END)
     stream.seek(0)
@@ -120,7 +120,52 @@ def _rows(chunks, filename):
 _USER = ("user", "human", "user_message", "user_input", "user_explicit", "task", "user_feedback")
 _ASSISTANT = ("assistant", "assistant_message", "agent", "agent_message", "planner_response",
               "model", "model_response", "text", "completion_result", "followup", "plan_mode_response")
-_TOOL = ("tool", "tool_use", "tool_call", "function_call", "custom_tool_call", "command", "use_mcp_server")
+_TOOL = ("tool", "tool_use", "tool_call", "tool.use", "tool.call", "toolcall",
+         "function_call", "custom_tool_call", "command", "use_mcp_server")
+
+
+def _text_part(part):
+    if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+        return {"role": "assistant", "text": part["text"]}
+    return {}
+
+
+def _event(row):
+    """把 Kimi wire 事件投影为普通消息；拆开 data 前先排除工具内容和推理。"""
+    event = row.get("event")
+    kind = row.get("type") or event
+    kind = kind.lower() if isinstance(kind, str) else ""
+    if kind == "turn.prompt" or event == "turn.prompt":
+        origin = row.get("origin")
+        if "origin" in row and not (isinstance(origin, dict) and origin.get("kind") == "user"):
+            return {}
+        return {"role": "user", "content": row.get("input") or row.get("content") or row.get("text")}
+    if kind == "context.append_loop_event":
+        if not isinstance(event, dict):
+            return {}
+        if event.get("type") == "content.part":
+            return _text_part(event.get("part"))
+        tag = event.get("type")
+        return {"role": "tool_call"} if isinstance(tag, str) and tag.lower() in _TOOL else {}
+
+    # 旧版 TurnBegin / ContentPart / ToolCall 常包在 message.payload 中。
+    if kind in ("turnbegin", "contentpart"):
+        payload = row.get("payload") or row.get("data") or row
+        if not isinstance(payload, dict):
+            return {}
+        if kind == "turnbegin":
+            return {"role": "user", "content": payload.get("user_input")}
+        return _text_part(payload.get("part", payload))
+    # 外层可能同时有 type="event" 和 event="tool_result"，不能把结果里的 role 当成对话。
+    for label in (row.get("type"), event, row.get("role")):
+        if not isinstance(label, str):
+            continue
+        tag = label.lower()
+        if tag in _TOOL:
+            return {"role": "tool_call"}
+        if any(marker in tag for marker in ("think", "reasoning", "tool", "function_call")):
+            return {}
+    return row
 
 
 def _message(row):
@@ -129,7 +174,10 @@ def _message(row):
         row = row["payload"]
     if isinstance(row.get("step"), dict):
         row = row["step"]
-    msg = row["message"] if isinstance(row.get("message"), dict) else row
+    row = _event(row)
+    if "role" not in row and isinstance(row.get("data"), dict):
+        row = _event({"type": row.get("type"), **row["data"]})
+    msg = _event(row["message"]) if isinstance(row.get("message"), dict) else row
     kind = (msg.get("role") or row.get("role") or row.get("say") or row.get("ask")
             or row.get("type") or row.get("source"))
     kind = kind.lower() if isinstance(kind, str) else ""

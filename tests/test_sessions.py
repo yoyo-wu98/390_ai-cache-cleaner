@@ -108,7 +108,8 @@ class TestDiscovery(FakeHome):
                                ("linux", ".config")):
             with self.subTest(platform=platform), patch.dict(os.environ, AICLEAN_FAKE_PLATFORM=platform):
                 for app, ext in (("Code", "saoudrizwan.claude-dev"), ("Cursor", "rooveterinaryinc.roo-cline"),
-                                 ("Trae CN", "kilocode.kilo-code")):
+                                 ("Trae CN", "kilocode.kilo-code"), ("TRAE SOLO", "saoudrizwan.claude-dev"),
+                                 ("TRAE SOLO CN", "kilocode.kilo-code")):
                     base = Path(self.h(root, app, "User/globalStorage", ext))
                     write(base / "checkpoints/42/a", 19)
                     task = base / "tasks/42"
@@ -119,7 +120,9 @@ class TestDiscovery(FakeHome):
                         put(task / "api_conversation_history.json", {"role": "user", "content": "任务"},
                             {"role": "assistant", "content": [{"text": "答复"}]}, array=True)
                 rows = sessions.review_sessions(consent_read_transcripts=True)["sessions"]
-                self.assertEqual({r["key"] for r in rows}, {"vscode:cline:42", "cursor:roo:42", "traecn:kilo:42"})
+                trae = {"traecn:kilo:42", "traesolo:cline:42", "traesolocn:kilo:42"}
+                self.assertEqual({r["key"] for r in rows}, {"vscode:cline:42", "cursor:roo:42"} | trae)
+                self.assertEqual({r["key"] for r in sessions.list_sessions(tools=["trae"])["sessions"]}, trae)
                 self.assertEqual(len(sessions.list_sessions(tools=["roo"])["sessions"]), 1)
                 for r in rows:
                     self.assertEqual(r["intermediate_bytes"], 19)
@@ -163,6 +166,166 @@ class TestDiscovery(FakeHome):
         self.assertFalse(row["intermediates"])
         with self.assertRaises(ValueError):
             sessions.create_session_plan([row["key"]], scope="all")
+
+
+class TestFileSessions(FakeHome):
+    def test_dsh_project_flat_and_compressed_review(self):
+        root = Path(self.home, ".dsh/sessions")
+        folder = root / "repo one/s#1"
+        chat = folder / "session.v4.jsonl.zstd"
+        write(chat)
+        put(folder / "alt.jsonl", {"role": "user", "text": "备用"})
+        for name in ("tmp/a", "scratch/b", "logs/c", "session.lock", "final.md", "memory/note"):
+            write(folder / name, 12)
+        for suffix in (".jsonl", ".jsonl.zst", ".jsonl.zstd"):
+            write(root / ("flat" + suffix))
+        key = "dsh:repo%20one:s%231"
+        with patch("os.open", side_effect=AssertionError):
+            rows = {r["key"]: r for r in sessions.list_sessions(tools=["dsh"])["sessions"]}
+            self.assertEqual(set(rows), {key, "dsh:flat"})
+            self.assertEqual(len(rows["dsh:flat"]["transcript_paths"]), 3)
+            self.assertEqual(rows[key]["transcript_paths"], [chat.name, "alt.jsonl"])
+            self.assertEqual(rows[key]["intermediate_bytes"], 36)
+            self.assertEqual([d["name"] for d in rows[key]["deliverables"]], ["final.md"])
+            self.assertEqual(sessions.review_sessions(session_keys=[key])["status"], "consent_required")
+
+        with patch.dict(sys.modules, {"compression": None, "compression.zstd": None}):
+            row, = sessions.review_sessions(session_keys=[key], consent_read_transcripts=True)["sessions"]
+            self.assertEqual(row["review_status"], "metadata_only")
+            self.assertIn("zstd", row["note"])
+        try:
+            from compression import zstd
+        except ImportError:
+            return
+        body = put(chat, {"type": "message", "data": {"role": "user", "content": "问题 token=hidden"}},
+                   {"data": {"role": "assistant", "text": "回答"}},
+                   {"type": "reasoning", "data": {"role": "assistant", "text": "hidden"}},
+                   {"type": "event", "event": "tool_result", "data": {"role": "user", "text": "hidden"}})
+        chat.write_bytes(zstd.compress(body.read_bytes()))
+        row, = sessions.review_sessions(session_keys=[key], consent_read_transcripts=True)["sessions"]
+        d = row["digest"]
+        self.assertEqual((d["turns"], d["first_request"], d["last_reply"]), (1, "问题 [REDACTED]", "回答"))
+        self.assertNotIn("hidden", str(row))
+
+    def test_kimi_main_wire_and_protected_state(self):
+        root = Path(self.home, ".kimi-code/sessions/w d/s")
+        wire = put(root / "agents/main/wire.jsonl",
+                   {"type": "turn.prompt", "input": [{"type": "text", "text": "首问 password=hidden"}]},
+                   {"event": "turn.prompt", "origin": {"kind": "user"}, "content": "追问"},
+                   {"type": "turn.prompt", "origin": {"kind": "system"}, "text": "hidden"},
+                   {"type": "context.append_loop_event", "event": {"type": "tool.call", "arguments": "hidden"}},
+                   {"type": "context.append_loop_event", "event": {"type": "content.part",
+                    "part": {"type": "text", "text": "答复 sk-0123456789ab"}}},
+                   {"type": "context.append_loop_event", "event": {"type": "content.part",
+                    "part": {"type": "think", "text": "hidden"}}})
+        for name in ("agents/alpha/wire.jsonl", "wire.jsonl", "a.jsonl"):
+            put(root / name, {"role": "user", "text": "备用"})
+        keep = ("state.json", "session_index.jsonl", "logs/state.json", "tmp/identity.json")
+        for name in (*keep, "tmp/a", "logs/b", "scratch/c"):
+            write(root / name, 7)
+        key = "kimi:kimi-code:w%20d:s"
+        with patch("os.open", wraps=os.open) as opened:
+            result = sessions.review_sessions(tools=["kimi"], consent_read_transcripts=True)
+            self.assertEqual([c.args[0] for c in opened.call_args_list], [str(wire)])
+        row, = result["sessions"]
+        self.assertEqual(row["key"], key)
+        self.assertEqual(len(row["transcript_paths"]), 4)
+        self.assertEqual(row["transcript_paths"][0], "agents/main/wire.jsonl")
+        self.assertIn("state.json", [d["name"] for d in row["deliverables"]])
+        d = row["digest"]
+        self.assertEqual((d["turns"], d["tool_calls"], d["redacted_count"]), (2, 1, 2))
+        self.assertEqual((d["first_request"], d["last_request"], d["last_reply"]),
+                         ("首问 [REDACTED]", "追问", "答复 [REDACTED]"))
+        self.assertNotIn("hidden", str(result))
+        self.assertEqual(apply(sessions.create_session_plan([key]))["trashed_bytes"], 21)
+        self.assertTrue(all((root / n).is_file() for n in (*keep, *row["transcript_paths"])))
+
+    def test_kimi_legacy_and_dsh_nested_events(self):
+        put(self.h(".kimi/sessions/p/s/wire.jsonl"),
+            {"message": {"type": "TurnBegin", "payload": {"user_input": "请求"}}},
+            {"type": "ContentPart", "payload": {"type": "text", "text": "回复"}},
+            {"type": "ContentPart", "part": {"type": "think", "text": "隐藏"}},
+            {"type": "ToolCall", "arguments": "隐藏"})
+        put(self.h(".dsh/sessions/flat.jsonl"),
+            {"data": {"role": "user", "content": "请求"}},
+            {"data": {"message": {"role": "assistant", "content": "回复"}}},
+            {"data": {"type": "tool_call", "arguments": "隐藏"}},
+            {"type": "tool_result", "data": {"role": "user", "content": "隐藏"}},
+            {"data": {"type": "thinking", "role": "assistant", "text": "隐藏"}})
+        rows = sessions.review_sessions(consent_read_transcripts=True)["sessions"]
+        self.assertEqual({r["key"] for r in rows}, {"kimi:kimi:p:s", "dsh:flat"})
+        for row in rows:
+            d = row["digest"]
+            self.assertEqual((d["turns"], d["first_request"], d["last_reply"], d["tool_calls"]), (1, "请求", "回复", 1))
+            self.assertNotIn("隐藏", str(row))
+
+    def test_workbuddy_doubao_sources_layouts_and_consent(self):
+        sources = (("workbuddy", "workbuddy", "one/messages.json"), ("workbuddy", "workbuddy-ai", "p/two/chat.json"),
+                   ("workbuddy", "codebuddy", "flat.json"), ("doubao_work", "doubaowork", "one/history.json"),
+                   ("doubao_work", "doubao-work", "p/two/transcript-1.json"), ("doubao_work", "doubao", "flat.jsonl"))
+        expected = set()
+        for tool, source, rel in sources:
+            put(self.h(f".{source}/sessions", rel), {"role": "user", "text": "正文"}, array=rel.endswith(".json"))
+            sid = rel.rpartition("/")[0].replace("/", ":") or "flat"
+            expected.add(f"{tool}:{source}:{sid}")
+        folder = Path(self.h(".workbuddy/sessions/one"))
+        keep = ("final.md", "tmp/.mcp.json", "logs/skills/tool", "scratch/extensions/addon",
+                "tmp/Data/Public/auth/key", "memory/note", "settings.json")
+        for name in (*keep, "tmp/a", "scratch/b", "logs/c", "checkpoints/d"):
+            write(folder / name, 9)
+        write(self.h("WorkBuddy/sessions/output/messages.json"))
+        with patch("os.open", side_effect=AssertionError):
+            rows = sessions.list_sessions()["sessions"]
+            self.assertEqual({r["key"] for r in rows}, expected)
+            result = sessions.review_sessions()
+            self.assertEqual(result["status"], "consent_required")
+            self.assertEqual({r["key"] for r in result["pending_consent_sessions"]}, expected)
+            self.assertNotIn("正文", str(result))
+        reviewed = sessions.review_sessions(consent_read_transcripts=True)["sessions"]
+        self.assertEqual([r["digest"]["first_request"] for r in reviewed], ["正文"] * 6)
+        plan = sessions.create_session_plan(["workbuddy:workbuddy:one"], scope="all")
+        self.assertEqual(plan["items"][0]["transcript_paths"], ["messages.json"])
+        self.assertEqual(apply(plan)["status"], "ok")
+        self.assertTrue(all((folder / n).is_file() for n in keep))
+        for name in ("tmp/a", "scratch/b", "logs/c", "checkpoints/d", "messages.json"):
+            self.assertFalse((folder / name).exists())
+
+    def test_permission_denied_at_source_and_session(self):
+        for tool, source, subdir in (("workbuddy", ".workbuddy", ""), ("doubao_work", ".doubao-work", "s"),
+                                     ("kimi", ".kimi", "p/s/agents/main"), ("dsh", ".dsh", "p/s")):
+            with self.subTest(tool=tool):
+                folder = Path(self.home, source, "sessions", subdir)
+                write(folder / "wire.jsonl")
+                scandir = os.scandir
+
+                def deny(path):
+                    if Path(path) == folder:
+                        raise PermissionError(path)
+                    return scandir(path)
+
+                with patch("os.scandir", deny), patch("os.chmod") as chmod:
+                    result = sessions.review_sessions(tools=[tool])
+                    row, = result["sessions"]
+                    self.assertEqual(row["review_status"], "permission_required")
+                    self.assertTrue(row["permission_reason"] and row["grant_hint"])
+                    with self.assertRaises(PermissionError):
+                        sessions.create_session_plan([row["key"]])
+                    chmod.assert_not_called()
+
+    @unittest.skipIf(os.name == "nt", "Windows 创建软链接需要权限")
+    def test_new_sources_skip_linked_folders_and_transcripts(self):
+        other = Path(self.root, "other")
+        write(other / "wire.jsonl")
+        for name in (".dsh/sessions/p/s", ".kimi-code/sessions/p/s/agents/main",
+                     ".workbuddy/sessions", ".doubao/sessions/p/s"):
+            link = Path(self.home, name)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(other, target_is_directory=True)
+        root = Path(self.home, ".doubaowork/sessions")
+        root.mkdir(parents=True)
+        (root / "one.jsonl").symlink_to(other / "wire.jsonl")
+        os.link(other / "wire.jsonl", root / "two.jsonl")
+        self.assertEqual(sessions.list_sessions()["sessions"], [])
 
 
 class TestReview(FakeHome):

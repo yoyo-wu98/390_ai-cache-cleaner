@@ -9,8 +9,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import engine, fsutil, paths
-from .rules import (CATEGORIES, PRIORITIES, RULE_MAP, RULES, TOOLS, UNKNOWN_KEYWORDS,
-                    UNKNOWN_MIN_SIZE, UNKNOWN_SCAN_DIRS)
+from .rules import (CATEGORIES, PRIORITIES, PROTECTED_NAMES, RULE_MAP, RULES, TOOLS,
+                    TOOL_PROTECTED_NAMES, UNKNOWN_KEYWORDS, UNKNOWN_MIN_SIZE, UNKNOWN_SCAN_DIRS)
 
 
 def running_processes():
@@ -190,6 +190,10 @@ class Scanner:
 
         def work(tool):
             roots, total, files, newest, top = [], 0, 0, 0, []
+            def private(name):
+                return name.lower() in PROTECTED_NAMES or name.lower() in TOOL_PROTECTED_NAMES["workbuddy"]
+
+            exclude = private if tool.key == "workbuddy" else None
             seen = set()
             for root in roots_by_tool[tool.key]:
                 rk = paths.norm_key(root)
@@ -199,9 +203,9 @@ class Scanner:
                 roots.append(root)
                 if not fsutil.is_link(root) and os.path.isdir(root):
                     for e in fsutil.list_dir(root):
-                        if os.path.normcase(e.path) in skip:
+                        if (exclude and exclude(e.name)) or os.path.normcase(e.path) in skip:
                             continue
-                        s, c, m = fsutil.walk(e.path, skip=skip)
+                        s, c, m = fsutil.walk(e.path, skip=skip, exclude=exclude)
                         total += s
                         files += c
                         newest = max(newest, m)
@@ -234,6 +238,7 @@ class Scanner:
 
     def _scan_unknown(self):
         known = self._rule_keys()
+        home = paths.norm_key(paths.home())
         for tool in TOOLS:
             for pat in tool.roots:
                 known.update(paths.norm_key(p) for p in paths.expand(pat))
@@ -250,6 +255,8 @@ class Scanner:
                 bases.add(key)
                 for e in fsutil.list_dir(base):
                     name = e.name.lower()
+                    if key == home and name == "workbuddy":  # 用户任务成果，不能当作未知应用目录统计
+                        continue
                     if not any(kw in name for kw in UNKNOWN_KEYWORDS):
                         continue
                     k = paths.norm_key(e.path)

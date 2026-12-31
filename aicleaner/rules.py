@@ -96,6 +96,29 @@ def posix_caches(app):
 
 CHERRY_BASES = ["%APP_SUPPORT%/Cherry Studio", "%APP_SUPPORT%/CherryStudio", "%APP_SUPPORT%/cherry-studio"]
 CHATBOX_BASES = ["%APP_SUPPORT%/[Cc]hatbox"]
+TRAE_APPS = ["Trae", "Trae CN", "TRAE SOLO", "TRAE SOLO CN"]
+TRAE_MAC_CACHES = ["~/Library/Caches/com.trae.app*", "~/Library/Caches/com.trae.cn*",
+                   "~/Library/Caches/com.trae.solo*"]
+DSH_BASES = ["%APP_SUPPORT%/DeepSeek Harness", "%LOCALAPPDATA%/DeepSeek Harness"]
+KIMI_BASES = ["%APP_SUPPORT%/kimi-desktop", "%APP_SUPPORT%/Kimi", "%LOCALAPPDATA%/kimi-desktop"]
+KIMI_CACHES = ["~/Library/Caches/com.moonshot.kimichat", "~/Library/Caches/kimi-desktop",
+               "~/Library/Caches/kimi-code/compile"]
+KIMI_UPDATES = ["~/Library/Caches/com.moonshot.kimichat.ShipIt", "~/Library/Caches/kimi-desktop-updater"]
+# ~/WorkBuddy 是用户任务成果目录，不属于应用数据。CodeBuddyExtension 只匹配浏览器缓存。
+WB_HOMES = ["~/.workbuddy", "~/.workbuddy-ai", "~/.codebuddy"]
+WB_CACHE_BASES = ([f"{base}/{app}" for base in ("%APP_SUPPORT%", "%LOCALAPPDATA%")
+                   for app in ("WorkBuddy", "CodeBuddy", "CodeBuddyExtension")]
+                  + ["~/Library/Application Support/com.tencent.workbuddy.mac"])
+WB_BASES = [base for base in WB_CACHE_BASES if not base.endswith("/CodeBuddyExtension")]
+WB_CACHES = ["~/Library/Caches/com.tencent.workbuddy.mac", "~/Library/Caches/WorkBuddy",
+             "~/Library/Caches/CodeBuddy"]
+WB_LOGS = ["~/Library/Logs/WorkBuddy", "~/Library/Logs/CodeBuddy"]
+DBW_HOMES = ["~/.doubao", "~/.doubaowork", "~/.doubao-work"]
+DBW_APPS = ["Doubao", "DoubaoWork", "Doubao Work"]
+DBW_BASES = ([f"%APP_SUPPORT%/{app}" for app in DBW_APPS + ["豆包", "豆包Work"]]
+             + [f"%LOCALAPPDATA%/{app}" for app in DBW_APPS])
+DBW_CACHES = ["~/Library/Caches/com.doubao*", "~/Library/Caches/com.bytedance.doubao*"]
+DBW_LOGS = [f"~/Library/Logs/{app}" for app in DBW_APPS]
 
 TOOLS = [
     Tool("claude_code", "Claude Code", "#d97757",
@@ -116,8 +139,24 @@ TOOLS = [
     Tool("windsurf", "Windsurf", "#59a5d8",
          ["%APP_SUPPORT%/Windsurf", "~/.windsurf", "~/.codeium"], ["windsurf.exe"]),
     Tool("trae", "Trae", "#e15759",
-         ["%APP_SUPPORT%/Trae", "%APP_SUPPORT%/Trae CN", "~/.trae", "~/.trae-cn"],
-         ["trae.exe", "trae cn.exe"]),
+         [f"%APP_SUPPORT%/{app}" for app in TRAE_APPS]
+         + ["~/.trae", "~/.trae-cn", "~/.trae-solo", "~/.trae-solo-cn"]
+         + TRAE_MAC_CACHES + [f"%LOCALAPPDATA%/{app}" for app in TRAE_APPS],
+         ["trae.exe", "trae cn.exe", "trae solo.exe", "trae solo cn.exe"], "Trae / Trae CN / TRAE SOLO 编辑器"),
+    Tool("dsh", "DeepSeek Harness", "#5b6ef5",
+         ["~/.dsh"] + DSH_BASES + ["~/Library/Caches/com.deepseek.dsh", "~/Library/Logs/DeepSeek Harness"],
+         ["dsh.exe", "deepseek harness.exe", "deepseek-harness.exe"], "DeepSeek 命令行与桌面 Agent 运行时（DSH）"),
+    Tool("kimi", "Kimi", "#14b8a6",
+         ["~/.kimi", "~/.kimi-code", "~/.kimi-work", "~/.kimi-webbridge"] + KIMI_BASES
+         + ["%LOCALAPPDATA%/kimi-code"] + KIMI_CACHES + KIMI_UPDATES + ["~/Library/Logs/kimi-desktop"],
+         ["kimi.exe", "kimi-desktop.exe", "kimi-code.exe", "kimi-webbridge.exe"],
+         "Kimi 桌面版、Kimi Code、Kimi Work 与 WebBridge"),
+    Tool("workbuddy", "WorkBuddy", "#0ea5e9",
+         WB_HOMES + ["~/.local/share/codebuddy"] + WB_CACHE_BASES + WB_CACHES + WB_LOGS,
+         ["workbuddy.exe", "codebuddy.exe"], "腾讯 WorkBuddy / CodeBuddy 桌面与插件运行时"),
+    Tool("doubao_work", "豆包 Work", "#ec4899",
+         DBW_HOMES + DBW_BASES + DBW_CACHES + DBW_LOGS,
+         ["doubao.exe", "doubaowork.exe", "doubao work.exe", "豆包.exe", "豆包work.exe"], "豆包 Work 与豆包桌面版"),
     Tool("kiro", "Kiro", "#9467bd", ["%APP_SUPPORT%/Kiro", "~/.kiro"], ["kiro.exe"]),
     Tool("qoder", "Qoder", "#2ca089", ["%APP_SUPPORT%/Qoder", "~/.qoder"], ["qoder.exe"]),
     Tool("antigravity", "Antigravity", "#4285f4",
@@ -288,6 +327,83 @@ RULES = [
       chromium_caches("%LOCALAPPDATA%/Packages/OpenAI.ChatGPT-Desktop_*/LocalCache/Roaming/ChatGPT"),
       "cache", 1, "ChatGPT 桌面版的网页与 GPU 缓存。", "会自动重新生成。"),
 
+    # ------------------------------------------------ Trae
+    R("trae_sys_cache", "trae", "系统缓存",
+      TRAE_MAC_CACHES + [f"%LOCALAPPDATA%/{app}/Cache" for app in TRAE_APPS], "cache", 1,
+      "macOS 与 Windows 上各版本 Trae 的本地缓存。", "下次启动时重新生成。"),
+    R("trae_ai_snapshots", "trae", "AI 回退快照",
+      [f"%APP_SUPPORT%/{app}/ModularData/ai-agent/snapshot" for app in TRAE_APPS], "checkpoint", 2,
+      "仅清理 AI 修改文件前保留的旧回退快照，保留聊天数据库和设置。",
+      "无法再通过这些快照回退代码，不影响聊天记录和设置。", age_by="entry", age=14),
+
+    # ------------------------------------------------ DeepSeek Harness
+    R("dsh_cache", "dsh", "运行缓存",
+      ["~/.dsh/cache", "~/Library/Caches/com.deepseek.dsh"]
+      + [p for base in DSH_BASES for p in chromium_caches(base)], "cache", 1,
+      "命令行与桌面版的运行缓存、网页和 GPU 缓存。", "会自动重新生成。"),
+    R("dsh_logs", "dsh", "日志",
+      ["~/Library/Logs/DeepSeek Harness"] + [f"{base}/logs" for base in DSH_BASES], "log", 1,
+      "桌面版的运行日志。", "旧日志将无法用于排查问题。", age_by="file", age=7),
+    R("dsh_crash", "dsh", "崩溃报告", [f"{base}/Crashpad" for base in DSH_BASES], "crash", 1,
+      "桌面版崩溃转储和错误上报缓存。", "无影响。"),
+    R("dsh_runtimes", "dsh", "旧版运行环境",
+      ["~/.dsh/dsh-runtimes/*.previous-*", "~/.dsh/dsh-runtimes/*-install-*"], "version", 1,
+      "升级留下的旧运行环境和安装残留。", "保留当前的 dsh-primary-runtime。", mode="whole"),
+    R("dsh_attachments", "dsh", "会话附件", ["~/.dsh/attachments/*"], "artifact", 3,
+      "历史会话的附件。", "附件将无法再从会话访问，重要文件请先另存。", age_by="entry", age=30),
+    R("dsh_sessions", "dsh", "会话记录", ["~/.dsh/sessions/*"], "session", 3,
+      "DeepSeek Harness 的项目会话与关联文件。", "旧会话将无法恢复，重要成果请先另存。",
+      exclude=("memory",), age_by="entry", age=30),
+
+    # ------------------------------------------------ Kimi
+    R("kimi_cache", "kimi", "运行缓存",
+      [p for base in KIMI_BASES for p in chromium_caches(base)] + KIMI_CACHES
+      + ["%LOCALAPPDATA%/kimi-code/compile", "~/.kimi/cache", "~/.kimi-code/cache"], "cache", 1,
+      "桌面版的浏览器缓存、Kimi Code 的编译和运行缓存。", "会自动重新生成。"),
+    R("kimi_updates", "kimi", "更新缓存", KIMI_UPDATES, "version", 1,
+      "桌面版下载的更新缓存。", "下次更新可能需要重新下载。"),
+    R("kimi_logs", "kimi", "日志",
+      ["~/.kimi/logs", "~/.kimi-code/logs", "~/.kimi-webbridge/logs", "~/Library/Logs/kimi-desktop"]
+      + [f"{base}/logs" for base in KIMI_BASES], "log", 1,
+      "桌面版、Kimi Code 与 WebBridge 的运行日志。", "旧日志将无法用于排查问题。", age_by="file", age=7),
+    R("kimi_crash", "kimi", "崩溃报告", [f"{base}/Crashpad" for base in KIMI_BASES], "crash", 1,
+      "桌面版崩溃转储和错误上报缓存。", "无影响。"),
+    R("kimi_sessions", "kimi", "会话记录", ["~/.kimi-code/sessions/*", "~/.kimi/sessions/*"], "session", 3,
+      "按工作目录保存的 Kimi 会话与关联文件。", "旧会话将无法恢复，重要成果请先另存。",
+      exclude=("memory",), age_by="entry", age=30),
+
+    # ------------------------------------------------ WorkBuddy / CodeBuddy
+    R("wb_cache", "workbuddy", "运行缓存",
+      [p for base in WB_CACHE_BASES for p in chromium_caches(base)] + WB_CACHES
+      + [f"{base}/cache" for base in WB_HOMES], "cache", 1,
+      "WorkBuddy、CodeBuddy 和插件的本地缓存、网页和 GPU 缓存。", "会自动重新生成。"),
+    R("wb_logs", "workbuddy", "日志",
+      [f"{base}/logs" for base in WB_HOMES + ["~/.local/share/codebuddy"] + WB_BASES] + WB_LOGS, "log", 1,
+      "桌面版与插件的运行日志。", "旧日志将无法用于排查问题。", age_by="file", age=7),
+    R("wb_crash", "workbuddy", "崩溃报告", [f"{base}/Crashpad" for base in WB_BASES], "crash", 1,
+      "桌面版崩溃转储和错误上报缓存。", "无影响。"),
+    R("wb_temp", "workbuddy", "临时文件", [f"{base}/tmp" for base in WB_HOMES], "temp", 2,
+      "任务运行时留下的临时文件。", "请先确认相关任务已结束。", age_by="entry", age=7),
+    R("wb_sessions", "workbuddy", "会话记录", [f"{base}/sessions" for base in WB_HOMES], "session", 3,
+      "WorkBuddy 与 CodeBuddy 的历史会话和关联文件。", "旧会话将无法恢复，保留 ~/WorkBuddy 中的任务成果。",
+      exclude=("memory",), age_by="entry", age=30),
+
+    # ------------------------------------------------ 豆包 Work
+    R("dbw_cache", "doubao_work", "运行缓存",
+      [p for base in DBW_BASES for p in chromium_caches(base)] + DBW_CACHES
+      + [f"{base}/cache" for base in DBW_HOMES], "cache", 1,
+      "豆包 Work 与豆包桌面版的本地缓存、网页和 GPU 缓存。", "会自动重新生成。"),
+    R("dbw_logs", "doubao_work", "日志",
+      [f"{base}/logs" for base in DBW_HOMES + DBW_BASES] + DBW_LOGS, "log", 1,
+      "豆包 Work 与豆包桌面版的运行日志。", "旧日志将无法用于排查问题。", age_by="file", age=7),
+    R("dbw_crash", "doubao_work", "崩溃报告", [f"{base}/Crashpad" for base in DBW_BASES], "crash", 1,
+      "桌面版崩溃转储和错误上报缓存。", "无影响。"),
+    R("dbw_temp", "doubao_work", "临时文件", [f"{base}/tmp" for base in DBW_HOMES], "temp", 2,
+      "任务运行时留下的临时文件。", "请先确认相关任务已结束。", age_by="entry", age=7),
+    R("dbw_sessions", "doubao_work", "会话记录", [f"{base}/sessions" for base in DBW_HOMES], "session", 3,
+      "豆包 Work 与豆包桌面版的历史会话和关联文件。", "旧会话将无法恢复，重要成果请先另存。",
+      exclude=("memory",), age_by="entry", age=30),
+
     # ------------------------------------------------ Zed
     R("zed_cache", "zed", "编辑器缓存",
       ["%LOCALAPPDATA%/Zed/cache", "~/Library/Caches/Zed", "~/.cache/zed"], "cache", 1,
@@ -422,7 +538,8 @@ RULES = [
       "Windows 为崩溃的 AI 应用保存的内存转储（.dmp）。", "无影响。", mode="files",
       pattern=("claude*.dmp", "codex*.dmp", "cursor*.dmp", "windsurf*.dmp", "trae*.dmp", "kiro*.dmp",
                "antigravity*.dmp", "code.exe*.dmp", "node.exe*.dmp", "ollama*.dmp", "chatgpt*.dmp",
-               "lm studio*.dmp", "qoder*.dmp", "opencode*.dmp"), max_depth=1),
+               "lm studio*.dmp", "qoder*.dmp", "opencode*.dmp", "dsh*.dmp", "deepseek*.dmp",
+               "kimi*.dmp", "workbuddy*.dmp", "codebuddy*.dmp", "doubao*.dmp", "豆包*.dmp"), max_depth=1),
 ]
 
 
@@ -474,15 +591,17 @@ for _tool, _app, _ext in [
     ("windsurf", "Windsurf", "~/.windsurf/extensions"),
     ("trae", "Trae", "~/.trae/extensions"),
     ("trae", "Trae CN", "~/.trae-cn/extensions"),
+    ("trae", "TRAE SOLO", "~/.trae-solo/extensions"),
+    ("trae", "TRAE SOLO CN", "~/.trae-solo-cn/extensions"),
     ("kiro", "Kiro", "~/.kiro/extensions"),
     ("qoder", "Qoder", "~/.qoder/extensions"),
     ("antigravity", "Antigravity", "~/.antigravity/extensions"),
     ("vscode", "Code", "~/.vscode/extensions"),
 ]:
     for _r in editor_rules(_tool, _app, _ext):
-        if _app == "Trae CN":
-            _r.id = _r.id.replace("trae_", "traecn_")
-            _r.name = "Trae CN " + _r.name
+        if _tool == "trae" and _app != "Trae":
+            _r.id = _r.id.replace("trae_", _app.lower().replace(" ", "") + "_", 1)
+            _r.name = _app + " " + _r.name
         RULES.append(_r)
 
 RULE_MAP = {r.id: r for r in RULES}
@@ -495,16 +614,25 @@ UNKNOWN_KEYWORDS = (
     "cody", "sourcegraph", "zcode", "codebuddy", "lingma", "comate", "marscode", "qoder", "mcp",
     "llm", "whisper", "torch", "modelscope", "paddle", "cherry", "chatbox", "gpt", "agent",
     "zed", "goose", "augment", "amp", "vllm", "comfyui", "litellm", "dify", "openwebui",
+    "dsh", "workbuddy", "doubao", "moonshot", "豆包",
 )
 UNKNOWN_SCAN_DIRS = ["~", "%APPDATA%", "%LOCALAPPDATA%", "~/.cache", "~/.local/share",
                      "%LOCALAPPDATA%/Packages", "~/Library/Application Support", "~/Library/Caches",
                      "~/.config", "%APP_SUPPORT%", "%APP_CACHE%"]
 UNKNOWN_MIN_SIZE = 20 * 1024 * 1024
 
-# 清理目标本身叫这些名字时一律跳过（额外保险，只检查目标这一层）
+# 清理目标本身叫这些名字时一律跳过
 PROTECTED_NAMES = {
     ".credentials.json", "auth.json", "oauth_creds.json", "google_accounts.json", "settings.json",
     "settings.local.json", "config.toml", "config.json", ".claude.json", "claude_desktop_config.json",
     "mcp.json", "mcp_config.json", "keybindings.json", "agents.md", "claude.md", "gemini.md",
     "id_ed25519", "id_ed25519.pub", "credentials", "secrets",
+    ".credentials.yaml", "settings.yaml", "identity.json", ".mcp.json", "daemon.pid", "daemon.addr",
+}
+
+# 仅在对应工具内保留；WorkBuddy 的 Data/Public/auth 以及技能、扩展目录不属于临时数据。
+TOOL_PROTECTED_NAMES = {
+    "dsh": {"session.lock"},
+    "kimi": {"session_index.jsonl"},
+    "workbuddy": {"auth", "skills", "extensions"},
 }

@@ -10,7 +10,7 @@ from unittest.mock import call, patch
 from urllib.parse import quote_from_bytes
 
 from fixtures_cleaner import DAY, FakeHome, write
-from aicleaner import engine, fsutil, paths, scanner
+from aicleaner import artifacts, engine, fsutil, paths, scanner
 from aicleaner.rules import AGE_STEPS, PROTECTED_NAMES, RULE_MAP, RULES
 
 
@@ -251,6 +251,155 @@ class TestRules(FakeHome):
         names = [i["name"] for i in res["items"] if i["priority"] == 5]
         self.assertEqual(names, ["SuperLLM Studio"])
 
+    def test_trae_snapshots_keep_chat_databases_and_recent_entries(self):
+        apps = ("Trae", "Trae CN", "TRAE SOLO", "TRAE SOLO CN")
+        agents = [Path(self.roaming, app, "ModularData/ai-agent") for app in apps]
+        for root in agents:
+            write(root / "chat.db", 41, 90)
+            write(root / "snapshot/old/data", 20, 15)
+            write(root / "snapshot/current/data", 5, 13)
+        items = {i["id"]: i for i in scanner.Scanner().scan(tools=["trae"])["items"]}
+        self.assertEqual((items["trae__rest"]["priority"], items["trae__rest"]["total"]), (4, 4 * 41))
+        self.assertEqual(items["trae_ai_snapshots"]["priority"], 2)
+        self.assertEqual(self.clean("trae_ai_snapshots")["freed"], 4 * 20)
+        for root in agents:
+            self.assertFalse((root / "snapshot/old").exists())
+            self.assertTrue((root / "snapshot/current/data").exists())
+            self.assertEqual((root / "chat.db").read_bytes(), b"x" * 41)
+
+    def test_dsh_only_obsolete_runtimes_and_old_attachments(self):
+        base = Path(self.home, ".dsh")
+        keep = ("dsh-runtimes/dsh-primary-runtime/bin/dsh", ".credentials.yaml", "profiles/a",
+                "storages/b", "bot/c", "llm-deepseek/d")
+        for name in keep:
+            write(base / name, 13, 90)
+        for name in ("dsh-primary-runtime.previous-1", "dsh-runtime-install-2"):
+            write(base / "dsh-runtimes" / name / "bin/dsh", 10)
+        write(base / "attachments/flat.txt", 3, 31)
+        write(base / "attachments/s/old.txt", 7, 31)
+        write(base / "attachments/s/new.txt", 9, 29)
+        write(base / "cache/old", 5)
+        write(base / "cache/.credentials.yaml", 31)
+        write(base / "cache/settings.yaml", 41)
+        items = {i["id"]: i for i in scanner.Scanner().scan(tools=["dsh"])["items"]}
+        self.assertEqual((items["dsh__rest"]["priority"], items["dsh__rest"]["total"]), (4, 13 * len(keep)))
+        self.assertEqual(self.clean("dsh_runtimes")["freed"], 20)
+        self.assertEqual(self.clean("dsh_cache")["freed"], 5)
+        self.assertEqual(self.clean("dsh_attachments")["freed"], 10)
+        self.assertTrue((base / "attachments/s/new.txt").exists())
+        for name in keep:
+            self.assertEqual((base / name).read_bytes(), b"x" * 13)
+
+    @patch.dict(os.environ, AICLEAN_FAKE_PLATFORM="macos")
+    def test_kimi_cache_and_updates_are_disjoint_and_keep_identity(self):
+        cache = Path(self.home, "Library/Caches")
+        write(cache / "com.moonshot.kimichat/data", 7)
+        write(cache / "com.moonshot.kimichat.ShipIt/archive", 11)
+        write(cache / "kimi-desktop-updater/archive", 13)
+        keep = (".kimi-code/bin/kimi", ".kimi-work/bin/kimi", ".kimi-webbridge/identity.json",
+                ".kimi-code/config.toml", ".kimi-code/session_index.jsonl", ".kimi/cache/identity.json",
+                ".kimi-webbridge/logs/daemon.pid", ".kimi-webbridge/logs/daemon.addr")
+        for name in keep:
+            write(self.h(name), 17, 90)
+        write(self.h(".kimi-webbridge/logs/old.log"), 19, 8)
+        self.assertEqual(self.clean("kimi_cache")["freed"], 7)
+        self.assertEqual(self.clean("kimi_updates")["freed"], 24)
+        self.assertEqual(self.clean("kimi_logs")["freed"], 19)
+        for name in keep:
+            self.assertEqual(Path(self.h(name)).read_bytes(), b"x" * 17)
+
+    @patch.object(scanner, "UNKNOWN_MIN_SIZE", 1)
+    def test_workbuddy_task_output_is_never_scanned(self):
+        output = Path(self.home, "WorkBuddy")
+        write(output / "task/report.md", 17)
+        with patch.object(fsutil, "walk", wraps=fsutil.walk) as walk:
+            result = scanner.Scanner().scan()
+        self.assertNotIn(output, [Path(c.args[0]) for c in walk.call_args_list])
+        self.assertNotIn(str(output), [p for i in result["items"] for p in i["paths"]])
+        for folder in ("~/WorkBuddy", output / "task"):
+            with self.assertRaises(ValueError):
+                artifacts.validate_root(folder)
+
+    def test_workbuddy_preserves_protected_subtrees(self):
+        keep = (".workbuddy/cache/.mcp.json", ".workbuddy/cache/skills/tool", ".workbuddy/tmp/a/skills/tool",
+                ".workbuddy-ai/logs/extensions/addon", ".codebuddy/sessions/b/Data/Public/auth/key",
+                ".codebuddy/cache/c/settings.json", ".workbuddy/Data/Public/auth/key", ".workbuddy/.mcp.json",
+                ".workbuddy/settings.json", ".workbuddy/skills/skill", ".workbuddy/extensions/addon",
+                "AppData/Roaming/WorkBuddy/Data/Public/auth/session")
+        for name in keep:
+            write(self.h(name), 17, 90)
+        write(self.h(".workbuddy/state.db"), 23)
+        for name in (".workbuddy/cache/old", ".workbuddy/tmp/old", ".workbuddy-ai/logs/old",
+                     ".codebuddy/sessions/old/chat.json"):
+            write(self.h(name), 11, 90)
+        rest = scanner.Scanner().scan(tools=["workbuddy"], priorities=[4])
+        self.assertEqual([(i["id"], i["total"]) for i in rest["items"]], [("workbuddy__rest", 23)])
+        for rid in ("wb_cache", "wb_temp", "wb_logs", "wb_sessions"):
+            with self.subTest(rule=rid):
+                self.assertEqual(engine.preview(RULE_MAP[rid], 0)["size"], 11)
+                self.assertEqual(self.clean(rid)["freed"], 11)
+        for name in keep:
+            self.assertEqual(Path(self.h(name)).read_bytes(), b"x" * 17)
+
+    def test_workbuddy_incomplete_tree_is_not_cleanable(self):
+        root = Path(self.home, ".workbuddy/tmp/task")
+        write(root / "old.log", 11, 90)
+        write(root / "hidden/settings.json", 17, 90)
+        scandir = os.scandir
+
+        def guarded(path):
+            if Path(path) == root / "hidden":
+                raise PermissionError("denied")
+            return scandir(path)
+
+        with patch.object(os, "scandir", guarded):
+            self.assertEqual(engine.preview(RULE_MAP["wb_temp"], 0)["count"], 0)
+            self.assertEqual(self.clean("wb_temp", age=0, mode="recycle")["removed"], 0)
+        self.assertTrue((root / "old.log").is_file())
+        self.assertTrue((root / "hidden/settings.json").is_file())
+
+    def test_new_sessions_keep_memory_and_recent_turns(self):
+        for rid, folder in (("dsh_sessions", ".dsh/sessions/project"),
+                            ("kimi_sessions", ".kimi-code/sessions/project"),
+                            ("wb_sessions", ".workbuddy-ai/sessions"),
+                            ("dbw_sessions", ".doubao-work/sessions")):
+            with self.subTest(rule=rid):
+                root = Path(self.home, folder)
+                keep = [root / "Memory/keep", root / "saved/memory/note"]
+                if rid == "dsh_sessions":
+                    keep.extend((root / "locked/session.lock", root.parent / "memory/note"))
+                if rid == "kimi_sessions":
+                    keep.append(root / "session_index.jsonl")
+                for path in keep:
+                    write(path, 31, 90)
+                write(root / "old/messages.jsonl", 17, 31)
+                write(root / "new/messages.jsonl", 13, 29)
+                self.assertEqual(RULE_MAP[rid].priority, 3)
+                self.assertEqual(self.clean(rid)["freed"], 17)
+                self.assertFalse((root / "old").exists())
+                self.assertTrue((root / "new/messages.jsonl").exists())
+                for path in keep:
+                    self.assertTrue(path.exists(), path)
+
+    def test_doubao_cache_logs_and_temp_age(self):
+        write(Path(self.roaming, "豆包Work/Cache/data"), 7)
+        write(self.h(".doubao/tmp/old"), 11, 8)
+        write(self.h(".doubao/tmp/new"), 13, 6)
+        logs = Path(self.home, ".doubaowork/logs/archive")
+        write(logs / "old.log", 17, 8)
+        write(logs / "new.log", 19, 6)
+        self.assertEqual(self.clean("dbw_cache")["freed"], 7)
+        self.assertEqual(self.clean("dbw_temp")["freed"], 11)
+        self.assertEqual(self.clean("dbw_logs")["freed"], 17)
+        self.assertTrue((logs / "new.log").exists())
+
+    def test_new_windows_crash_dumps(self):
+        dumps = Path(self.local, "CrashDumps")
+        for name in ("DSH", "DeepSeek", "Kimi", "WorkBuddy", "CodeBuddy", "Doubao", "豆包", "Other"):
+            write(dumps / (name + ".exe.123.dmp"), 11)
+        self.assertEqual(self.clean("crash_dumps")["freed"], 7 * 11)
+        self.assertEqual(os.listdir(dumps), ["Other.exe.123.dmp"])
+
 
 class TestPlatforms(FakeHome):
     def platform_env(self, platform):
@@ -302,6 +451,12 @@ class TestPlatforms(FakeHome):
                     "zed_cache": [f"{zed}/a"],
                     "cherry_studio_cache": [f"{support}/Cherry Studio/GPUCache/a"],
                     "chatbox_cache": [f"{support}/chatbox/Cache/a"],
+                    "traesolo_cache": [f"{support}/TRAE SOLO/Cache/a"],
+                    "traesolocn_cache": [f"{support}/TRAE SOLO CN/CachedData/a"],
+                    "dsh_cache": [f"{support}/DeepSeek Harness/GPUCache/a"],
+                    "kimi_cache": [f"{support}/kimi-desktop/Code Cache/a"],
+                    "wb_cache": [f"{support}/CodeBuddyExtension/Cache/a"],
+                    "dbw_cache": [f"{support}/{app}/Cache/a" for app in ("豆包", "豆包Work", "Doubao Work")],
                     "cx_shell": [".codex/shell_snapshots/a.sh"],
                     "cx_turn_diff": [".codex/turn-diff-snapshots/turn/a"],
                     "inference_cache": [".triton/cache/a", ".cache/vllm/b", ".cache/mlx/c"],
@@ -309,6 +464,13 @@ class TestPlatforms(FakeHome):
                     "npm_cache": [".npm/_cacache/a"],
                     "playwright": [f"{cache}/ms-playwright/chromium-1140/browser"],
                 }
+                if platform == "windows":
+                    samples["trae_sys_cache"] = ["AppData/Local/TRAE SOLO CN/Cache/b"]
+                    samples["dbw_cache"].append("AppData/Local/DoubaoWork/GPUCache/b")
+                elif platform == "macos":
+                    samples["trae_sys_cache"] = ["Library/Caches/com.trae.solo.cn/b"]
+                    samples["dbw_cache"].extend(["Library/Caches/com.doubao.app/b",
+                                                 "Library/Caches/com.bytedance.doubao.mac/c"])
                 for pkg in ("uv", "pip", "pnpm"):
                     directory = {"uv": "uv/cache", "pip": "pip/cache", "pnpm": "pnpm-cache"}
                     folder = directory[pkg] if platform == "windows" else pkg

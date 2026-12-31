@@ -72,6 +72,9 @@ def validate_root(directory):
         lexical = Path("/private", *lexical.parts[1:])
     if paths.norm_key(lexical) != paths.norm_key(real):
         raise ValueError("目录路径不能穿越链接")
+    outputs = os.path.join(os.path.realpath(paths.home()), "WorkBuddy")
+    if paths.is_within(real.casefold(), outputs.casefold()):
+        raise ValueError("WorkBuddy 用户任务成果目录不参与产物审计")
     root = Path(real)
     parts = [p.lower() for p in root.parts[1:]]
     system_parts = parts[1:] if parts[:1] == ["private"] else parts

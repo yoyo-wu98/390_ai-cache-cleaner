@@ -46,17 +46,21 @@ class SkipPaths(frozenset):
         self.parents = {os.path.dirname(k) for k in self}
 
 
-def walk(path, on_file=None, skip=None, on_dir=None):
+def walk(path, on_file=None, skip=None, on_dir=None, *, strict=False, exclude=None):
     """统计 path 的大小。返回 (字节数, 文件数, 最新修改时间)。
 
     on_file(path, size, mtime, depth)：每个文件的回调，depth 为相对 path 的层级（直接子文件为 1）。
     skip：路径键集合，命中的子路径整体跳过（不计入）。
     on_dir(path)：对子目录返回 False 时跳过该子树。
+    strict：整项清理前遇到无法盘点的内容时抛出异常，避免遗漏保护项。
+    exclude(name)：在获取元数据前排除受保护的子项。
     """
     path = os.path.abspath(path)
     try:
         st = os.lstat(path)
     except OSError:
+        if strict:
+            raise
         return 0, 0, 0
     if not stat.S_ISDIR(st.st_mode):
         if on_file:
@@ -75,9 +79,13 @@ def walk(path, on_file=None, skip=None, on_dir=None):
         try:
             it = os.scandir(cur)
         except OSError:
+            if strict:
+                raise
             continue
         with it:
             for e in it:
+                if exclude and exclude(e.name):
+                    continue
                 if check_skip and os.path.normcase(e.path) in skip:
                     continue
                 try:
@@ -96,6 +104,8 @@ def walk(path, on_file=None, skip=None, on_dir=None):
                         if on_file:
                             on_file(e.path, s.st_size, s.st_mtime, depth + 1)
                 except OSError:
+                    if strict:
+                        raise
                     continue
     return total, count, newest if count else st.st_mtime
 

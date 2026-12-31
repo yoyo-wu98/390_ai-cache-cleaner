@@ -46,7 +46,7 @@
 
 ```text
 Prune
-  ├─ 01  Rules       154 条内置规则，定位缓存、日志、模型与产物
+  ├─ 01  Rules       193 条内置规则，定位缓存、日志、模型与产物
   ├─ 02  Directory   指定输出目录，找出同族旧版、备份与中间产物
   └─ 03  Sessions    按会话区分成果与草稿，授权后才做跨会话脱敏 Review
 
@@ -122,7 +122,7 @@ python3 app.py --sessions --review --read-transcripts --session-key KEY --format
 ---
 
 <details>
-<summary><strong>完整识别清单（24 类 AI 工具 · 154 条规则）</strong></summary>
+<summary><strong>完整识别清单（28 类 AI 工具 · 193 条规则）</strong></summary>
 
 | 工具或类别 | `--tool` | 规则 | 主要识别内容 |
 | --- | --- | ---: | --- |
@@ -132,7 +132,11 @@ python3 app.py --sessions --review --read-transcripts --session-key KEY --format
 | ChatGPT 桌面版 | `chatgpt` | 1 | Windows 应用包内的浏览器缓存 |
 | Cursor | `cursor` | 8 | 编辑器缓存、历史、扩展和插件任务 |
 | Windsurf | `windsurf` | 8 | 同上 |
-| Trae / Trae CN | `trae` | 16 | 两套编辑器目录 |
+| Trae / Trae CN / TRAE SOLO | `trae` | 34 | 四套编辑器目录、系统缓存与 Agent 回退快照 |
+| DeepSeek Harness (DSH) | `dsh` | 6 | 运行缓存、日志、崩溃、旧运行环境、会话附件与会话记录 |
+| Kimi | `kimi` | 5 | 桌面版/Kimi Code/WebBridge 缓存、更新缓存、日志、崩溃与会话 |
+| WorkBuddy | `workbuddy` | 5 | WorkBuddy/CodeBuddy 缓存、日志、崩溃、临时与会话（不碰 `~/WorkBuddy`） |
+| 豆包 Work | `doubao_work` | 5 | 豆包 Work 与桌面版缓存、日志、崩溃、临时与会话 |
 | Kiro | `kiro` | 8 | 编辑器缓存、历史、扩展和插件任务 |
 | Qoder | `qoder` | 8 | 同上 |
 | Antigravity | `antigravity` | 14 | 编辑器、会话草稿、修订、临时媒体、操作录像 |
@@ -160,8 +164,15 @@ python3 app.py --sessions --review --read-transcripts --session-key KEY --format
 | Antigravity | `ag_brain_sys` 7、`ag_brain_scratch` 14、`ag_artifact_revs` 7 | 仅会话内日志、草稿、证据和数字修订；保留主文档，不碰顶层 scratch 项目 |
 | Codex | `cx_intermediate` 14、`cx_artifacts` 30、`cx_plans` 30 | 建议、迁移、听写、可视化、附件和计划，重要内容先另存 |
 | Claude Code | `cc_downloads` 14、`cc_plans` 30 | 下载残留与计划草稿 |
+| DeepSeek Harness | `dsh_attachments` 30 | 会话附件，先确认无需留存 |
 
-**会话关联** · Antigravity 识别 `brain/<ID>`；Claude Code 按项目和会话 ID 关联历史与待办；Codex 只关联能唯一匹配的差异与 Shell 快照。编辑器内的 Cline、Roo Code、Kilo Code 按扩展和任务 ID 关联检查点。
+**会话关联**
+
+- Antigravity 识别 `brain/<ID>`；Claude Code 按项目和会话 ID 关联历史与待办；Codex 只关联能唯一匹配的差异与 Shell 快照。
+- DSH 识别 `~/.dsh/sessions` 下的会话，支持 `.jsonl.zstd` 压缩记录。
+- Kimi 识别 `~/.kimi-code/sessions` 和 `~/.kimi/sessions` 下的会话，支持会话目录和 `agents/<代理>` 下的 `wire.jsonl`。
+- WorkBuddy / CodeBuddy 和豆包 Work 支持平铺的会话文件，也支持按会话 ID 或「项目 / 会话 ID」组织的目录。
+- TRAE SOLO / TRAE SOLO CN 等编辑器内的 Cline、Roo Code、Kilo Code 按扩展和任务 ID 关联检查点。
 
 </details>
 
